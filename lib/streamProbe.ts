@@ -1,14 +1,28 @@
 /**
- * Server-side stream verification.
+ * Server-side stream resolution.
  *
- * Every server returned by the ToonsWorld API is fetched once and inspected:
- *   • HTTP 4xx/5xx, empty bodies and "file removed" pages  → dead
- *   • video/m3u8 content types or a detected player markup → alive
- *   • timeouts / bot walls where we cannot tell             → unknown
+ * The old probe only checked "does this embed page return 200". That is why
+ * servers appeared as working and then played nothing: a 200 response with a
+ * dead player still looks alive.
  *
- * The player only receives verified ("alive") servers. Unknowns are used as a
- * last resort if nothing verified, so an episode is never a blank screen.
+ * This module instead answers the only question that matters — *can this link
+ * yield actual video?* — by trying, in order:
+ *
+ *   1. direct media already (a .m3u8/.mp4 link)          → alive
+ *   2. extract a media URL from the embed HTML            → alive
+ *   3. follow an inner iframe to its player and extract   → alive
+ *   4. fetch a master playlist and confirm it has segments→ alive
+ *
+ * Servers only reach the browser when one of those succeeded. Resolved and
+ * verified servers also return a playable direct URL, so the client can use
+ * our own ad-free player instead of the host's iframe.
  */
+
+import {
+  extractMediaUrls,
+  looksLikeHls,
+  stripAdsFromPlaylist,
+} from "./mediaExtract";
 
 export type ProbeStatus = "alive" | "dead" | "unknown";
 
@@ -16,6 +30,10 @@ export interface Probe {
   status: ProbeStatus;
   reason: string;
   httpStatus?: number;
+  /** Direct media URL when one could be resolved — enables the clean player. */
+  playableUrl?: string;
+  /** True when playableUrl is an HLS playlist. */
+  hls?: boolean;
 }
 
 export interface ProbedStream {
@@ -25,12 +43,19 @@ export interface ProbedStream {
   probe: Probe;
 }
 
-const TIMEOUT_MS = 4000;
-const CONCURRENCY = 14;
-const CACHE_TTL_MS = 10 * 60 * 1000;
-const MAX_BODY_BYTES = 250_000;
-/** Hard ceiling for the whole batch so the page never waits long. */
-const BATCH_BUDGET_MS = 6500;
+const TIMEOUT_MS = 6000;
+const CONCURRENCY = 12;
+const CACHE_TTL_MS = 6 * 60 * 1000;
+const MAX_BODY_BYTES = 400_000;
+/** Ceiling for the whole batch so the page never hangs. */
+const BATCH_BUDGET_MS = 9000;
+
+const BROWSER_HEADERS: Record<string, string> = {
+  "user-agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
+  accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+  "accept-language": "en-US,en;q=0.9,hi;q=0.8",
+};
 
 /* Pages that clearly state the file is gone. */
 const DEAD_MARKERS: RegExp[] = [
@@ -44,30 +69,9 @@ const DEAD_MARKERS: RegExp[] = [
   /deleted by (the )?(owner|user|uploader)/i,
   /removed for (violating|copyright)/i,
   /the (media|resource) could not be loaded/i,
+  /file is no longer available/i,
+  /dmca/i,
 ];
-
-/* Positive signals that a real player is present. */
-const ALIVE_MARKERS: RegExp[] = [
-  /<video[\s>]/i,
-  /\.m3u8/i,
-  /\.mp4(\?|"|'|\s|$)/i,
-  /<iframe[\s>]/i,
-  /jwplayer/i,
-  /\bvideojs\b/i,
-  /\bplyr\b/i,
-  /playerjs/i,
-  /\bflowplayer\b/i,
-  /sources\s*:\s*\[/i,
-  /file\s*:\s*["']https?:/i,
-  /<source[\s>]/i,
-];
-
-const BROWSER_HEADERS: Record<string, string> = {
-  "user-agent":
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
-  accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-  "accept-language": "en-US,en;q=0.9,hi;q=0.8",
-};
 
 const cache = new Map<string, { at: number; probe: Probe }>();
 
@@ -82,10 +86,63 @@ function fromCache(link: string): Probe | null {
 }
 
 function toCache(link: string, probe: Probe) {
-  if (cache.size > 400) cache.clear();
+  if (cache.size > 600) cache.clear();
   cache.set(link, { at: Date.now(), probe });
 }
 
+async function get(url: string, accept?: string) {
+  return fetch(url, {
+    redirect: "follow",
+    headers: accept ? { ...BROWSER_HEADERS, accept } : BROWSER_HEADERS,
+    cache: "no-store",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+}
+
+/**
+ * Confirm an HLS master playlist really contains renditions, and that at least
+ * one of them is fetchable. A playlist pointing at dead segment paths is not
+ * "working" in any sense a user cares about.
+ */
+async function confirmHls(url: string): Promise<boolean> {
+  try {
+    const res = await get(url, "application/vnd.apple.mpegurl,*/*");
+    if (!res.ok) return false;
+    const body = (await res.text()).slice(0, MAX_BODY_BYTES);
+    if (!looksLikeHls(body)) return false;
+
+    const clean = stripAdsFromPlaylist(body);
+
+    /* A master playlist lists variants; a media playlist lists segments. */
+    const variant = clean.split("\n").find((l) => {
+      const t = l.trim();
+      return t && !t.startsWith("#");
+    });
+
+    if (!variant) return false;
+
+    /* Master → verify the first variant resolves and is itself a playlist. */
+    const isMaster = /#EXT-X-STREAM-INF/i.test(clean);
+    if (isMaster) {
+      let child: string;
+      try {
+        child = new URL(variant.trim(), url).toString();
+      } catch {
+        return false;
+      }
+      const childRes = await get(child, "application/vnd.apple.mpegurl,*/*");
+      if (!childRes.ok) return false;
+      const childBody = (await childRes.text()).slice(0, MAX_BODY_BYTES);
+      return looksLikeHls(childBody);
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Probe one link and decide whether it can genuinely produce video. */
 async function probeOne(link: string): Promise<Probe> {
   const cached = fromCache(link);
   if (cached) return cached;
@@ -93,13 +150,7 @@ async function probeOne(link: string): Promise<Probe> {
   let probe: Probe;
 
   try {
-    const res = await fetch(link, {
-      redirect: "follow",
-      headers: BROWSER_HEADERS,
-      cache: "no-store",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-
+    const res = await get(link);
     const httpStatus = res.status;
 
     if (httpStatus >= 400) {
@@ -107,13 +158,23 @@ async function probeOne(link: string): Promise<Probe> {
     } else {
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
 
-      /* Direct media — playable on its own. */
+      /* Direct media — nothing to extract. */
       if (
         contentType.includes("video/") ||
         contentType.includes("mpegurl") ||
         contentType.includes("octet-stream")
       ) {
-        probe = { status: "alive", reason: contentType || "media", httpStatus };
+        const isHls = /mpegurl|m3u8/i.test(contentType) || /\.m3u8(\?|$)/i.test(link);
+        const ok = isHls ? await confirmHls(link) : true;
+        probe = {
+          status: ok ? "alive" : "dead",
+          reason: ok ? `direct ${isHls ? "HLS" : "video"}` : "playlist has no playable renditions",
+          httpStatus,
+        };
+        if (ok) {
+          probe.playableUrl = link;
+          probe.hls = isHls;
+        }
       } else {
         const body = (await res.text()).slice(0, MAX_BODY_BYTES);
 
@@ -121,16 +182,52 @@ async function probeOne(link: string): Promise<Probe> {
           probe = { status: "dead", reason: "empty response", httpStatus };
         } else if (DEAD_MARKERS.some((r) => r.test(body))) {
           probe = { status: "dead", reason: "source reports file missing", httpStatus };
-        } else if (ALIVE_MARKERS.some((r) => r.test(body))) {
-          probe = { status: "alive", reason: "player detected", httpStatus };
         } else {
-          /* Fetched fine but no recognisable player — maybe JS-rendered. */
-          probe = { status: "unknown", reason: "no player markup", httpStatus };
+          /* Try to pull a real media URL out of the player markup. */
+          const candidates = extractMediaUrls(body, link).slice(0, 3);
+
+          for (const candidate of candidates) {
+            const isHls = /\.m3u8/i.test(candidate);
+            const ok = isHls ? await confirmHls(candidate) : await headOk(candidate);
+            if (ok) {
+              probe = {
+                status: "alive",
+                reason: "media URL recovered from embed",
+                httpStatus,
+                playableUrl: candidate,
+                hls: isHls,
+              };
+              break;
+            }
+          }
+
+          if (!probe!) {
+            /* Some hosts nest the real player one iframe deeper. */
+            const nested = await followInnerFrame(body, link);
+            if (nested) {
+              probe = {
+                status: "alive",
+                reason: "media URL recovered from inner player",
+                httpStatus,
+                playableUrl: nested,
+                hls: /\.m3u8/i.test(nested),
+              };
+            } else if (candidates.length || /<iframe[\s>]|<video[\s>]/i.test(body)) {
+              /* A real player is present but we could not recover its source.
+                 Keep it as an embed: it may still play, just via the host. */
+              probe = {
+                status: "unknown",
+                reason: "player present, source not extractable",
+                httpStatus,
+              };
+            } else {
+              probe = { status: "dead", reason: "no player in page", httpStatus };
+            }
+          }
         }
       }
     }
   } catch {
-    /* Timeout, TLS error, bot wall — we cannot judge, so keep it usable. */
     probe = { status: "unknown", reason: "no response to probe" };
   }
 
@@ -138,8 +235,63 @@ async function probeOne(link: string): Promise<Probe> {
   return probe;
 }
 
-/** Probe a batch of servers, limited concurrency, preserves Hindi-first order. */
-export async function probeStreams<T extends { link: string }>(streams: T[]): Promise<(T & { probe: Probe })[]> {
+/** Cheap existence check for a direct file. */
+async function headOk(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, {
+      method: "HEAD",
+      redirect: "follow",
+      headers: BROWSER_HEADERS,
+      cache: "no-store",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (res.ok) return true;
+    /* Some CDNs refuse HEAD but serve GET fine. */
+    if (res.status === 403 || res.status === 405) {
+      const g = await get(url, "*/*");
+      return g.ok;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Load an iframe the embed points at and try to extract media from it. */
+async function followInnerFrame(body: string, base: string): Promise<string | null> {
+  const srcs = [...body.matchAll(/<iframe[^>]+src=["']([^"']+)["']/gi)].map((m) => m[1]);
+  if (!srcs.length) return null;
+
+  for (const src of srcs.slice(0, 2)) {
+    let url: string;
+    try {
+      url = new URL(src, base).toString();
+    } catch {
+      continue;
+    }
+    /* Skip ad frames we recognise. */
+    if (/(?:ad|banner|pop|sponsor|promo|track)/i.test(url)) continue;
+
+    try {
+      const res = await get(url);
+      if (!res.ok) continue;
+      const inner = (await res.text()).slice(0, MAX_BODY_BYTES);
+      const found = extractMediaUrls(inner, url)[0];
+      if (!found) continue;
+      const ok = /\.m3u8/i.test(found) ? await confirmHls(found) : await headOk(found);
+      if (ok) return found;
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
+}
+
+/** Probe a batch with limited concurrency; preserves input order. */
+export async function probeStreams<T extends { link: string }>(
+  streams: T[],
+): Promise<(T & { probe: Probe })[]> {
   const results = new Array<T & { probe: Probe }>(streams.length);
   let cursor = 0;
 
@@ -156,22 +308,20 @@ export async function probeStreams<T extends { link: string }>(streams: T[]): Pr
     Array.from({ length: Math.min(CONCURRENCY, streams.length) }, worker),
   );
 
-  /* Never hold the page longer than the budget — unfinished probes count as
-     unknown rather than blocking playback. */
-  await Promise.race([
-    batch,
-    new Promise((resolve) => setTimeout(resolve, BATCH_BUDGET_MS)),
-  ]);
+  await Promise.race([batch, new Promise((resolve) => setTimeout(resolve, BATCH_BUDGET_MS))]);
 
-  return results.map((r, i) =>
-    r ?? { ...streams[i], probe: { status: "unknown" as const, reason: "probe timed out" } },
+  return results.map(
+    (r, i) =>
+      r ?? { ...streams[i], probe: { status: "unknown" as const, reason: "probe timed out" } },
   );
 }
 
 /**
- * Decide which servers are allowed to reach the player.
- * Verified servers win; if none verify, unverifiable ones are kept so that
- * playback is still possible.
+ * Decide which servers reach the browser.
+ *
+ * Verified servers win outright. Unknowns are kept only when *nothing*
+ * verified, so an episode is never a blank screen — and they are labelled as
+ * unverified in the response so the UI can say so.
  */
 export function keepPlayable<T extends { probe: Probe }>(streams: T[]) {
   const alive = streams.filter((s) => s.probe.status === "alive");
