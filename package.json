@@ -6,7 +6,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:media": "tsx lib/mediaExtract.test.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

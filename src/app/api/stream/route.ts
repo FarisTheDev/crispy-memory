@@ -39,25 +39,39 @@ export async function POST(req: Request) {
     const probed = await probeStreams(cleanStreams);
     const { playable, verified, dropped } = keepPlayable(probed);
 
-    /* Prioritize the 'Play' server if verified, otherwise use Hindi-first logic. */
-    let chosen: any = playable.find(
-      (s) =>
-        s.server.toLowerCase() === "play" && s.probe.status === "alive"
-    );
+    /* A resolved direct URL lets the client play through our own ad-free
+       player instead of embedding the provider's ad-serving iframe. */
+    const withMedia = playable.map((s) => ({
+      ...s,
+      playableUrl: s.probe.playableUrl,
+      hls: s.probe.hls ?? false,
+    }));
+
+    /* Prioritize a server we both verified *and* resolved to real media,
+       then the 'Play' server, then Hindi-first order. */
+    let chosen: any =
+      withMedia.find((s) => s.probe.status === "alive" && s.playableUrl) ??
+      withMedia.find((s) => s.server.toLowerCase() === "play" && s.probe.status === "alive");
 
     if (!chosen) {
-      chosen = pickHindiStream(
-        playable.length ? playable : cleanStreams
-      );
+      chosen = pickHindiStream(withMedia.length ? withMedia : cleanStreams);
     }
 
     return NextResponse.json({
       ...result,
-      streams: playable.map(({ probe, ...s }) => ({
+      streams: withMedia.map(({ probe, ...s }) => ({
         ...s,
         verified: probe.status === "alive",
+        /* Surfaced so the UI can be honest about what it is showing. */
+        direct: Boolean(s.playableUrl),
+        note: probe.reason,
       })),
-      chosen,
+      chosen: chosen
+        ? (() => {
+            const { probe, ...rest } = chosen as { probe?: unknown } & Record<string, unknown>;
+            return rest;
+          })()
+        : null,
       verified,
       droppedDead: dropped + ((result.streams ?? []).length - cleanStreams.length),
       source: STREAM_API_BASE,

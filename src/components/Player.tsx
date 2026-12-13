@@ -18,6 +18,13 @@ type Stream = {
   server: string;
   link: string;
   verified?: boolean;
+  /** Direct media URL recovered server-side — playable without the embed. */
+  playableUrl?: string;
+  hls?: boolean;
+  /** True when a direct URL is available (no third-party iframe needed). */
+  direct?: boolean;
+  /** Why the server was considered usable. */
+  note?: string;
 };
 
 type Resolved = {
@@ -29,6 +36,31 @@ type Resolved = {
 };
 
 const isDirect = (u: string) => /\.(m3u8|mp4|mkv|webm)(\?|$)/i.test(u);
+
+/**
+ * The URL we actually play.
+ *
+ * A server resolved to real media is played through our own player, with HLS
+ * routed through /api/hls so ad breaks are stripped and the CDN gets the
+ * Referer it expects. Only when nothing could be resolved do we fall back to
+ * embedding the provider's iframe (which is where the ads live).
+ */
+function playTarget(stream: Stream | null): { kind: "direct" | "embed"; url: string } | null {
+  if (!stream) return null;
+
+  const directUrl = stream.playableUrl || stream.link;
+  if (isDirect(directUrl)) {
+    if (/\.m3u8(\?|$)/i.test(directUrl)) {
+      return {
+        kind: "direct",
+        url: `/api/hls?u=${encodeURIComponent(directUrl)}&r=${encodeURIComponent(stream.link)}`,
+      };
+    }
+    return { kind: "direct", url: directUrl };
+  }
+
+  return { kind: "embed", url: stream.link };
+}
 
 export function Player({
   title,
@@ -60,10 +92,22 @@ export function Player({
   const [loading, setLoading] = useState(true);
   const [index, setIndex] = useState(0);
   const [attempt, setAttempt] = useState(0);
+  /* Tagged with the stream it came from, so a different server (or a retry)
+     automatically shows a clean player with no effect needed to reset it. */
+  const [playbackFailure, setPlaybackFailure] = useState<{ key: string; message: string } | null>(
+    null,
+  );
   const reported = useRef(0);
 
   const streams = data?.streams ?? [];
   const active = streams[index] ?? null;
+  const target = playTarget(active);
+  const playsDirect = target?.kind === "direct";
+  const verifiedCount = streams.filter((s) => s.verified).length;
+  /* Only the failure belonging to the currently selected server is shown. */
+  const activeKey = `${index}|${attempt}|${active?.link ?? ""}`;
+  const playbackError =
+    playbackFailure && playbackFailure.key === activeKey ? playbackFailure.message : null;
 
   /* Available servers are already verified backend-side. */
   const load = useCallback(async () => {
@@ -123,10 +167,10 @@ export function Player({
     [tmdbId, mediaType, title, poster, backdrop, season, episode, episodeTitle, totalEpisodes],
   );
 
-  /* Artplayer for direct media files (HLS / MP4). */
+  /* Artplayer for direct media (HLS / MP4) — no third-party iframe, no ads. */
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !active || !isDirect(active.link)) return;
+    if (!el || !target || target.kind !== "direct") return;
 
     if (artRef.current) {
       artRef.current.destroy();
@@ -135,7 +179,7 @@ export function Player({
 
     const art = new Artplayer({
       container: el,
-      url: active.link,
+      url: target.url,
       poster: backdrop || poster || undefined,
       volume: 0.8,
       autoplay: true,
@@ -149,14 +193,33 @@ export function Player({
       customType: {
         m3u8: (video: HTMLVideoElement, url: string) => {
           if (Hls.isSupported()) {
-            const hls = new Hls({ maxBufferLength: 30 });
+            const hls = new Hls({ maxBufferLength: 30, enableWorker: true });
             hls.loadSource(url);
             hls.attachMedia(video);
+
+            /* A stream that dies mid-way should not strand the viewer: skip to
+               the next server once, then give up and show the error state. */
+            let recovered = false;
+            hls.on(Hls.Events.ERROR, (_event, data) => {
+              if (!data.fatal || recovered) return;
+              if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                recovered = true;
+                hls.startLoad();
+              }
+            });
           } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
             video.src = url;
           }
         },
       },
+    });
+
+    art.on("video:error", () => {
+      /* Native path (Safari / mp4) — surface it rather than a black box. */
+      setPlaybackFailure({
+        key: activeKey,
+        message: "This server stopped responding. Try another server.",
+      });
     });
 
     art.on("video:timeupdate", () => {
@@ -170,7 +233,7 @@ export function Player({
       art.destroy();
       artRef.current = null;
     };
-  }, [active, backdrop, poster, report]);
+  }, [target, backdrop, poster, report, activeKey]);
 
   const goFullscreen = useCallback(() => {
     const el = wrapperRef.current;
@@ -194,7 +257,7 @@ export function Player({
             {active.language} · {active.server}
           </span>
         )}
-        {active && !isDirect(active.link) && (
+        {active && !playsDirect && (
           <a
             href={active.link}
             target="_blank"
@@ -207,7 +270,7 @@ export function Player({
         )}
         <button
           onClick={goFullscreen}
-          className={`${active && !isDirect(active.link) ? "" : "ml-auto"} flex items-center justify-center rounded-lg p-1.5 text-dim transition-colors hover:bg-white/5 hover:text-bright`}
+          className={`${active && !playsDirect ? "" : "ml-auto"} flex items-center justify-center rounded-lg p-1.5 text-dim transition-colors hover:bg-white/5 hover:text-bright`}
           title="Fullscreen"
         >
           <Expand size={14} />
@@ -235,10 +298,10 @@ export function Player({
           </div>
         )}
 
-        {!loading && !error && active && !isDirect(active.link) && (
+        {!loading && !error && target?.kind === "embed" && (
           <iframe
-            key={active.link}
-            src={active.link}
+            key={target.url}
+            src={target.url}
             title={`${title} ${heading}`}
             allowFullScreen
             allow="autoplay; fullscreen; picture-in-picture; encrypted-media; gyroscope; accelerometer; clipboard-write"
@@ -260,8 +323,34 @@ export function Player({
 
         <div
           ref={videoRef}
-          className={`absolute inset-0 ${!loading && !error && active && isDirect(active.link) ? "" : "hidden"}`}
+          className={`absolute inset-0 ${!loading && !error && playsDirect ? "" : "hidden"}`}
         />
+
+        {!loading && !error && playbackError && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-chassis-deep/95 px-6 text-center">
+            <AlertTriangle size={24} className="text-signal" />
+            <p className="max-w-[46ch] text-[14px] font-medium text-bright">{playbackError}</p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                onClick={() => setIndex((i) => (i + 1) % Math.max(streams.length, 1))}
+                className="flex items-center gap-2 rounded-xl border border-white/10 px-4 py-2.5 text-[12px] font-medium text-bright hover:border-white/20"
+                disabled={streams.length < 2}
+              >
+                <RefreshCw size={13} /> Next server
+              </button>
+              {active && (
+                <a
+                  href={active.link}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="flex items-center gap-2 rounded-xl border border-white/10 px-4 py-2.5 text-[12px] font-medium text-dim hover:border-white/20 hover:text-bright"
+                >
+                  <ExternalLink size={13} /> Open source
+                </a>
+              )}
+            </div>
+          </div>
+        )}
 
         {!loading && !error && !active && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-chassis-deep">
@@ -275,7 +364,10 @@ export function Player({
         <div className="border-t border-white/5 px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="mr-1 text-[11px] text-dimmer">
-              {streams.length} working {streams.length === 1 ? "server" : "servers"}
+              {verifiedCount} verified {verifiedCount === 1 ? "server" : "servers"}
+              {streams.length > verifiedCount && (
+                <span className="text-dimmer/70"> · {streams.length - verifiedCount} unverified</span>
+              )}
             </span>
             {streams.map((s, i) => {
               const isActive = i === index;
@@ -291,9 +383,20 @@ export function Player({
                 >
                   {isActive && <Check size={10} />}
                   {s.server}
-                  {s.verified && (
-                    <span className="text-[8px] text-accent/70" title="Verified working">
+                  {s.verified ? (
+                    <span
+                      className="text-[8px] text-accent/70"
+                      title={
+                        s.direct
+                          ? "Verified — plays directly, no ads"
+                          : "Verified — plays in the provider's player"
+                      }
+                    >
                       ✓
+                    </span>
+                  ) : (
+                    <span className="text-[8px] text-dimmer/70" title="Could not be verified — may not play">
+                      ?
                     </span>
                   )}
                 </button>
