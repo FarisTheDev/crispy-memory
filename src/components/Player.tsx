@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   Check,
   Expand,
+  ExternalLink,
   Loader2,
   Play,
   RefreshCw,
@@ -193,9 +194,20 @@ export function Player({
             {active.language} · {active.server}
           </span>
         )}
+        {active && !isDirect(active.link) && (
+          <a
+            href={active.link}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="ml-auto flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[10px] font-medium text-dim transition-colors hover:bg-white/5 hover:text-bright"
+            title="Open this server in a new tab if the embed is blocked"
+          >
+            <ExternalLink size={12} /> Open
+          </a>
+        )}
         <button
           onClick={goFullscreen}
-          className="ml-auto flex items-center justify-center rounded-lg p-1.5 text-dim transition-colors hover:bg-white/5 hover:text-bright"
+          className={`${active && !isDirect(active.link) ? "" : "ml-auto"} flex items-center justify-center rounded-lg p-1.5 text-dim transition-colors hover:bg-white/5 hover:text-bright`}
           title="Fullscreen"
         >
           <Expand size={14} />
@@ -229,9 +241,19 @@ export function Player({
             src={active.link}
             title={`${title} ${heading}`}
             allowFullScreen
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-            /* Restricted sandbox to block pop-ups and redirects while allowing the player to run */
-            sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
+            allow="autoplay; fullscreen; picture-in-picture; encrypted-media; gyroscope; accelerometer; clipboard-write"
+            /*
+              DO NOT add a `sandbox` attribute here.
+              Embed providers (VidMoly / VidHide / FileMoon family — the
+              "Watch/DL", "Moly" and "Play" servers) detect a sandboxed
+              iframe and refuse to serve video, showing:
+                "This video is not available due to sandboxed iframe!"
+              Removing `sandbox` is the only reliable bypass. Trade-off:
+              the embed can open pop-ups — use "Open in new tab" or switch
+              servers if that happens. Direct m3u8/mp4 servers (Artplayer
+              path above) never hit this issue.
+            */
+            referrerPolicy="origin"
             className="absolute inset-0 h-full w-full border-0"
           />
         )}
