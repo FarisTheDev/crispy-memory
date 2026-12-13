@@ -1,0 +1,459 @@
+/**
+ * ToonsWorld streaming client.
+ *
+ * EVERY stream in ToonsWorld comes from the owner's own API:
+ *   https://apianime-nine.vercel.app/   (set via NEXT_PUBLIC_STREAM_API_URL)
+ * The deprecated aniworldtoons.vercel.app host is intentionally absent from
+ * this file and must never be reintroduced.
+ *
+ * The console on that host documents these routes:
+ *   GET /search?q=<query>
+ *   GET /toonstream/search?q=<query>
+ *   GET /toonstream/episodes?url=<series_url>&season=<n>
+ *   GET /toonstream/streams?url=<episode_url>
+ *   GET /tmdb/episode-thumbnail?title=&season=&episode=
+ *
+ * Hindi is the primary language for this product, so the `animesalt` provider
+ * is tried FIRST for episodes/streams, with the documented `toonstream`
+ * routes as the fallback. All candidates live on the same host.
+ */
+
+export const STREAM_API_BASE = (
+  process.env.NEXT_PUBLIC_STREAM_API_URL || "https://apianime-nine.vercel.app/"
+).replace(/\/+$/, "");
+
+/**
+ * Bases to probe. The console documents routes relative to the API origin,
+ * but deployments sometimes mount the Express app under /api — so both are
+ * tried, in order, before giving up.
+ */
+export const STREAM_API_BASES = Array.from(
+  new Set([STREAM_API_BASE, `${STREAM_API_BASE}/api`]),
+);
+
+export type Provider = "animesalt" | "toonstream";
+
+/** Ordered probe lists — animesalt (Hindi) always wins when it answers. */
+const ROUTES = {
+  search: ["/search", "/animesalt/search", "/toonstream/search"],
+  episodes: ["/animesalt/episodes", "/toonstream/episodes"],
+  streams: ["/animesalt/streams", "/toonstream/streams"],
+  thumbnail: ["/tmdb/episode-thumbnail"],
+} as const;
+
+export type RouteKey = keyof typeof ROUTES;
+
+export interface StreamApiError {
+  ok: false;
+  status: number;
+  message: string;
+  path?: string;
+  /** Every URL that was attempted, with the status it came back with. */
+  probed?: { url: string; status: number }[];
+}
+
+export type StreamApiResult<T> = { ok: true; data: T; path: string } | StreamApiError;
+
+async function probe<T>(path: string, params: Record<string, string>): Promise<T | null> {
+  const url = new URL(STREAM_API_BASE + path);
+  for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
+
+  try {
+    const res = await fetch(url, {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (!text.trim().startsWith("{") && !text.trim().startsWith("[")) return null;
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Walk every base × provider route and return the first real payload. */
+export async function streamFetch<T>(
+  route: RouteKey,
+  params: Record<string, string>,
+): Promise<StreamApiResult<T>> {
+  let lastStatus = 0;
+  const probed: { url: string; status: number }[] = [];
+
+  for (const base of STREAM_API_BASES) {
+    for (const path of ROUTES[route]) {
+      const url = new URL(base + path);
+      for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
+      try {
+        const res = await fetch(url, {
+          headers: { accept: "application/json" },
+          cache: "no-store",
+          signal: AbortSignal.timeout(20000),
+        });
+        lastStatus = res.status;
+        probed.push({ url: url.toString(), status: res.status });
+        if (!res.ok) continue;
+        const text = (await res.text()).trim();
+        if (!text.startsWith("{") && !text.startsWith("[")) continue;
+        return { ok: true, data: JSON.parse(text) as T, path };
+      } catch {
+        probed.push({ url: url.toString(), status: 0 });
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    status: lastStatus || 404,
+    path: ROUTES[route][0],
+    probed,
+    message:
+      lastStatus === 0
+        ? `Stream API unreachable at ${STREAM_API_BASE}`
+        : `The ToonsWorld API answered ${lastStatus} on every ${route} route — the scraper routes are not deployed yet.`,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Payload shapes returned by the API                                   */
+/* ------------------------------------------------------------------ */
+
+export interface ApiSearchResult {
+  title: string;
+  link: string;
+  image?: string;
+  type?: "series" | "movie" | string;
+  rating?: string;
+  source?: string;
+}
+
+export interface ApiSearchPayload {
+  query: string;
+  source?: string;
+  total: number;
+  results: ApiSearchResult[];
+}
+
+export interface ApiSeason {
+  name: string;
+  seasonNum: string;
+  ajaxUrl?: string;
+}
+
+export interface ApiEpisode {
+  epNum: string;
+  season: string;
+  episode: string;
+  title: string;
+  link: string;
+  image?: string;
+}
+
+export interface ApiEpisodesPayload {
+  title: string;
+  poster_image?: string;
+  thumbnail_image?: string;
+  page_url?: string;
+  seasons: ApiSeason[];
+  episodes: ApiEpisode[];
+}
+
+export interface ApiStream {
+  language: string;
+  server: string;
+  link: string;
+  resolved?: boolean;
+  is_bypassed?: boolean;
+}
+
+export interface ApiDownload {
+  server: string;
+  language: string;
+  quality: string;
+  link: string;
+}
+
+export interface ApiStreamsPayload {
+  title: string;
+  poster_image?: string;
+  thumbnail_image?: string;
+  streams: ApiStream[];
+  downloads?: ApiDownload[];
+}
+
+export interface ApiThumbnailPayload {
+  found: boolean;
+  show_title?: string;
+  episode_name?: string;
+  overview?: string;
+  air_date?: string;
+  thumbnails?: { w500?: string; w780?: string; original?: string };
+}
+
+/* ------------------------------------------------------------------ */
+/* Public API                                                          */
+/* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* Route health — surfaced on the home tally strip                      */
+/* ------------------------------------------------------------------ */
+
+export interface ApiHealth {
+  online: boolean;
+  status: number;
+  url: string;
+  checkedAt: string;
+}
+
+let healthCache: { at: number; value: ApiHealth } | null = null;
+
+/** One cheap probe of the search route, cached for 30s. */
+export async function checkApiHealth(): Promise<ApiHealth> {
+  if (healthCache && Date.now() - healthCache.at < 30_000) return healthCache.value;
+
+  const now = new Date().toISOString();
+  let value: ApiHealth = {
+    online: false,
+    status: 0,
+    url: `${STREAM_API_BASE}/search`,
+    checkedAt: now,
+  };
+
+  for (const base of STREAM_API_BASES) {
+    const url = `${base}/search?q=toonsworld`;
+    try {
+      const res = await fetch(url, {
+        headers: { accept: "application/json" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(3000),
+      });
+      const text = (await res.text()).trim();
+      const isJson = text.startsWith("{") || text.startsWith("[");
+      value = { online: res.ok && isJson, status: res.status, url, checkedAt: now };
+      if (value.online) break;
+    } catch {
+      value = { online: false, status: 0, url, checkedAt: now };
+    }
+  }
+
+  healthCache = { at: Date.now(), value };
+  return value;
+}
+
+const searchCache = new Map<string, ApiSearchPayload>();
+
+/** Unified Hindi-first search against the streaming host. */
+export async function searchStreams(q: string): Promise<StreamApiResult<ApiSearchPayload>> {
+  const key = q.trim().toLowerCase();
+  if (!key) return { ok: false, status: 400, message: "Query required" };
+  const cached = searchCache.get(key);
+  if (cached) return { ok: true, data: cached, path: "/search" };
+
+  const res = await streamFetch<ApiSearchPayload>("search", { q });
+  if (res.ok) {
+    searchCache.set(key, res.data);
+    if (searchCache.size > 60) searchCache.delete(searchCache.keys().next().value!);
+  }
+  return res;
+}
+
+/**
+ * TMDb title -> ToonsWorld series page.
+ * Resolves by asking the streaming host for the show, preferring Hindi dub
+ * entries, and memoises the result so the watch page stays fast.
+ */
+const seriesCache = new Map<string, string | null>();
+
+/** Title shapes worth asking the source for: full, then progressively trimmed. */
+export function titleVariants(title: string): string[] {
+  const t = title.trim();
+  if (!t) return [];
+  const out = [t];
+  const cut = t.split(/\s*[:–—-]\s*/)[0]?.trim();
+  if (cut && cut.length > 2 && !out.includes(cut)) out.push(cut);
+  const noBrackets = t.replace(/\s*[([][^)\]]*[)\]]\s*/g, "").trim();
+  if (noBrackets && !out.includes(noBrackets)) out.push(noBrackets);
+  return out.slice(0, 3);
+}
+
+export async function resolveSeriesUrl(title: string): Promise<string | null> {
+  const key = title.trim().toLowerCase();
+  if (!key) return null;
+  if (seriesCache.has(key)) return seriesCache.get(key) ?? null;
+
+  const ask = async (query: string): Promise<string | null> => {
+    const res = await searchStreams(query);
+    if (!res.ok || !res.data.results?.length) return null;
+
+    const v = query.trim().toLowerCase();
+    const exact = res.data.results.find(
+      (r) => r.title.trim().toLowerCase() === v && (r.type ?? "series") === "series",
+    );
+    const hindi = res.data.results.find(
+      (r) => /hindi/i.test(r.title) && (r.type ?? "series") === "series",
+    );
+    const series = res.data.results.find((r) => (r.type ?? "series") === "series");
+    return (exact ?? hindi ?? series)?.link ?? null;
+  };
+
+  let link: string | null = null;
+
+  for (const variant of titleVariants(title)) {
+    link = await ask(variant);
+    if (link) break;
+  }
+
+  /* Titles spelled differently on the source (Dandadan → DAN DA DAN):
+     retry with progressively shorter prefixes, which the index matches on. */
+  if (!link) {
+    const raw = title.trim();
+    const prefixes = [6, 4, 3]
+      .map((n) => raw.slice(0, n).trim())
+      .filter((s, i, arr) => s.length >= 3 && arr.indexOf(s) === i);
+    for (const p of prefixes) {
+      link = await ask(p);
+      if (link) break;
+    }
+  }
+
+  seriesCache.set(key, link);
+  return link;
+}
+
+/** Season + episode grid for a resolved series page. */
+export async function getEpisodes(
+  seriesUrl: string,
+  season: number | string,
+): Promise<StreamApiResult<ApiEpisodesPayload>> {
+  return streamFetch<ApiEpisodesPayload>("episodes", {
+    url: seriesUrl,
+    season: String(season),
+  });
+}
+
+/**
+ * Hindi preference: the API labels tracks "Multi Audio" / "Hindi" / "English".
+ * Hindi (or multi) always sorts first, then server quality (FHD > HD > SD).
+ */
+const QUALITY_ORDER = ["fhd", "1080", "hd", "720", "sd", "480", "360"];
+
+export function orderStreams(streams: ApiStream[]): ApiStream[] {
+  const score = (s: ApiStream) => {
+    const lang = (s.language || "").toLowerCase();
+    const srv = (s.server || "").toLowerCase();
+    let v = 0;
+    if (lang.includes("hindi")) v += 100;
+    else if (lang.includes("multi")) v += 60;
+    if (lang.includes("multi audio")) v += 20;
+    const q = QUALITY_ORDER.findIndex((x) => srv.includes(x));
+    if (q >= 0) v += 10 - q;
+    return v;
+  };
+  return [...streams].sort((a, b) => score(b) - score(a));
+}
+
+/** Best Hindi (or multi-audio) direct link for the player. */
+export function pickHindiStream(streams: ApiStream[]): ApiStream | null {
+  const ordered = orderStreams(streams);
+  return (
+    ordered.find((s) => /hindi/i.test(s.language || "")) ??
+    ordered.find((s) => /multi/i.test(s.language || "")) ??
+    ordered[0] ??
+    null
+  );
+}
+
+/** Server list for an episode URL — returns Hindi-first. */
+export async function getStreams(
+  episodeUrl: string,
+): Promise<StreamApiResult<ApiStreamsPayload>> {
+  const res = await streamFetch<ApiStreamsPayload>("streams", { url: episodeUrl });
+  if (res.ok) res.data.streams = orderStreams(res.data.streams ?? []);
+  return res;
+}
+
+/** TMDb episode still via the streaming host's artwork layer. */
+export async function getEpisodeThumbnail(
+  title: string,
+  season: number,
+  episode: number,
+): Promise<ApiThumbnailPayload | null> {
+  const res = await streamFetch<ApiThumbnailPayload>("thumbnail", {
+    title,
+    season: String(season),
+    episode: String(episode),
+  });
+  return res.ok ? res.data : null;
+}
+
+/** Convenience for the watch page: everything needed to press play. */
+export async function resolveEpisodeStream(opts: {
+  title: string;
+  season: number;
+  episode: number;
+}) {
+  const seriesUrl = await resolveSeriesUrl(opts.title);
+  if (!seriesUrl) {
+    const probe = await searchStreams(opts.title);
+    return {
+      ok: false as const,
+      message: probe.ok
+        ? `The ToonsWorld API found no series entry for “${opts.title}” yet.`
+        : probe.message,
+      probed: probe.ok ? [] : (probe.probed ?? []),
+      stage: "search",
+    };
+  }
+
+  const episodesRes = await getEpisodes(seriesUrl, opts.season);
+  if (!episodesRes.ok)
+    return {
+      ok: false as const,
+      message: episodesRes.message,
+      probed: episodesRes.probed ?? [],
+      stage: "episodes",
+    };
+
+  const ep =
+    episodesRes.data.episodes.find(
+      (e) => Number(e.season) === opts.season && Number(e.episode) === opts.episode,
+    ) ?? episodesRes.data.episodes[opts.episode - 1];
+
+  if (!ep) {
+    return {
+      ok: false as const,
+      message: `Episode ${opts.season}×${opts.episode} not found on the source.`,
+      probed: [],
+      stage: "episodes",
+    };
+  }
+
+  const streamsRes = await getStreams(ep.link);
+  if (!streamsRes.ok)
+    return {
+      ok: false as const,
+      message: streamsRes.message,
+      probed: streamsRes.probed ?? [],
+      stage: "streams",
+    };
+
+  const streams = orderStreams(streamsRes.data.streams ?? []);
+  const chosen = pickHindiStream(streams);
+
+  return {
+    ok: true as const,
+    seriesUrl,
+    stage: "ok" as const,
+    probed: [],
+    seriesTitle: episodesRes.data.title,
+    seasons: episodesRes.data.seasons ?? [],
+    episodes: episodesRes.data.episodes ?? [],
+    episode: ep,
+    streams,
+    downloads: streamsRes.data.downloads ?? [],
+    chosen,
+    provider: streamsRes.path,
+    isHindi: /hindi|multi/i.test(chosen?.language ?? ""),
+  };
+}

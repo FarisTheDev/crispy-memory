@@ -1,0 +1,209 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  USER
+  MODERATOR
+  OWNER
+}
+
+enum WatchState {
+  PLANNING
+  WATCHING
+  COMPLETED
+  ON_HOLD
+  DROPPED
+}
+
+enum FriendState {
+  PENDING
+  ACCEPTED
+  DECLINED
+  BLOCKED
+}
+
+enum GroupRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum MessageKind {
+  TEXT
+  IMAGE
+  SYSTEM
+}
+
+/// Core account record. Passwords are stored as bcrypt hashes.
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  username     String    @unique
+  displayName  String
+  passwordHash String
+  role         Role      @default(USER)
+  bio          String?   @db.Text
+  avatarUrl    String?
+  bannerUrl    String?
+  location     String?
+  favoriteAnime String?
+  online       Boolean   @default(false)
+  lastSeenAt   DateTime  @default(now())
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions        Session[]
+  watchEntries    WatchEntry[]
+  sentRequests    FriendRequest[]  @relation("requester")
+  receivedRequests FriendRequest[] @relation("addressee")
+  notifications   Notification[]
+  groupMemberships GroupMember[]
+  ownedGroups     Group[]          @relation("groupOwner")
+  sentMessages    Message[]
+  groupMessages   GroupMessage[]
+  conversationsA  Conversation[]   @relation("userA")
+  conversationsB  Conversation[]   @relation("userB")
+
+  @@index([username])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([userId])
+}
+
+/// One row per anime title a user tracks. tmdbId is the TMDb movie/TV id.
+model WatchEntry {
+  id            String      @id @default(cuid())
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tmdbId        Int
+  mediaType     String      @default("tv")
+  title         String
+  posterUrl     String?
+  backdropUrl   String?
+  season        Int         @default(1)
+  episode       Int         @default(1)
+  episodeTitle  String?
+  state         WatchState  @default(WATCHING)
+  progressPct   Int         @default(0)
+  totalEpisodes Int?
+  lastPlayedAt  DateTime    @default(now())
+  completedAt   DateTime?
+  updatedAt     DateTime    @updatedAt
+  createdAt     DateTime    @default(now())
+
+  @@unique([userId, tmdbId, mediaType])
+  @@index([userId, state])
+}
+
+/// Directional friend request; unique on the ordered pair.
+model FriendRequest {
+  id          String      @id @default(cuid())
+  requesterId String
+  requester   User        @relation("requester", fields: [requesterId], references: [id], onDelete: Cascade)
+  addresseeId String
+  addressee   User        @relation("addressee", fields: [addresseeId], references: [id], onDelete: Cascade)
+  state       FriendState @default(PENDING)
+  createdAt   DateTime    @default(now())
+  respondedAt DateTime?
+
+  @@unique([requesterId, addresseeId])
+  @@index([addresseeId, state])
+}
+
+model Conversation {
+  id          String    @id @default(cuid())
+  userAId     String
+  userA       User      @relation("userA", fields: [userAId], references: [id], onDelete: Cascade)
+  userBId     String
+  userB       User      @relation("userB", fields: [userBId], references: [id], onDelete: Cascade)
+  lastMessageAt DateTime @default(now())
+  createdAt   DateTime  @default(now())
+  messages    Message[]
+
+  @@unique([userAId, userBId])
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String
+  sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  body           String       @db.Text
+  kind           MessageKind  @default(TEXT)
+  readAt         DateTime?
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+model Group {
+  id          String        @id @default(cuid())
+  name        String
+  description String?       @db.Text
+  iconUrl     String?
+  ownerId     String
+  owner       User          @relation("groupOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  members     GroupMember[]
+  messages    GroupMessage[]
+
+  @@index([ownerId])
+}
+
+model GroupMember {
+  id       String    @id @default(cuid())
+  groupId  String
+  group    Group     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  userId   String
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role     GroupRole @default(MEMBER)
+  joinedAt DateTime  @default(now())
+
+  @@unique([groupId, userId])
+  @@index([userId])
+}
+
+model GroupMessage {
+  id        String    @id @default(cuid())
+  groupId   String
+  group     Group     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  senderId  String
+  sender    User      @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  body      String    @db.Text
+  kind      MessageKind @default(TEXT)
+  createdAt DateTime  @default(now())
+
+  @@index([groupId, createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  actorId   String?
+  type      String
+  title     String
+  body      String?   @db.Text
+  href      String?
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt])
+}
