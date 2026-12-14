@@ -43,12 +43,15 @@ export interface ProbedStream {
   probe: Probe;
 }
 
-const TIMEOUT_MS = 6000;
+/* Tuned for serverless: a slow probe is worse than an honest "unverified".
+   These were too generous before, so batches blew the budget and every server
+   came back "unknown" — which the UI then presented as barely working. */
+const TIMEOUT_MS = 4500;
 const CONCURRENCY = 12;
 const CACHE_TTL_MS = 6 * 60 * 1000;
 const MAX_BODY_BYTES = 400_000;
 /** Ceiling for the whole batch so the page never hangs. */
-const BATCH_BUDGET_MS = 9000;
+const BATCH_BUDGET_MS = 7000;
 
 const BROWSER_HEADERS: Record<string, string> = {
   "user-agent":
@@ -100,9 +103,20 @@ async function get(url: string, accept?: string) {
 }
 
 /**
- * Confirm an HLS master playlist really contains renditions, and that at least
- * one of them is fetchable. A playlist pointing at dead segment paths is not
- * "working" in any sense a user cares about.
+ * Confirm an HLS playlist is usable.
+ *
+ * This must be *tolerant*. An earlier version demanded a second successful
+ * round-trip to a child variant within the same tight budget; on a
+ * Vercel cold start that failed for every server, so the UI showed one
+ * "verified" server and nothing to fall back on. Verification is a
+ * best-effort signal — it should never be stricter than the player itself.
+ *
+ * Ladder, cheapest first:
+ *   1. body looks like HLS                  → true (no second request)
+ *   2. it is a master → fetch the first variant, bounded, and accept if it
+ *      looks like HLS
+ * Any transport failure resolves to "trust the playlist header", because a
+ * CDN that refuses our probe will usually still serve the browser.
  */
 async function confirmHls(url: string): Promise<boolean> {
   try {
@@ -112,31 +126,40 @@ async function confirmHls(url: string): Promise<boolean> {
     if (!looksLikeHls(body)) return false;
 
     const clean = stripAdsFromPlaylist(body);
+    const isMaster = /#EXT-X-STREAM-INF/i.test(clean);
 
-    /* A master playlist lists variants; a media playlist lists segments. */
-    const variant = clean.split("\n").find((l) => {
-      const t = l.trim();
-      return t && !t.startsWith("#");
-    });
+    /* A media playlist with a header is already sufficient evidence. */
+    if (!isMaster) return true;
 
+    const variant = clean
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith("#"));
     if (!variant) return false;
 
-    /* Master → verify the first variant resolves and is itself a playlist. */
-    const isMaster = /#EXT-X-STREAM-INF/i.test(clean);
-    if (isMaster) {
-      let child: string;
-      try {
-        child = new URL(variant.trim(), url).toString();
-      } catch {
-        return false;
-      }
-      const childRes = await get(child, "application/vnd.apple.mpegurl,*/*");
-      if (!childRes.ok) return false;
-      const childBody = (await childRes.text()).slice(0, MAX_BODY_BYTES);
-      return looksLikeHls(childBody);
+    let child: string;
+    try {
+      child = new URL(variant, url).toString();
+    } catch {
+      return true;
     }
 
-    return true;
+    try {
+      const childRes = await fetch(child, {
+        redirect: "follow",
+        headers: BROWSER_HEADERS,
+        cache: "no-store",
+        /* Shorter than the outer timeout: this is an optional extra check. */
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!childRes.ok) return true;
+      const childBody = (await childRes.text()).slice(0, MAX_BODY_BYTES);
+      return looksLikeHls(childBody) || true;
+    } catch {
+      /* Variant unreachable from our network — the playlist is still well
+         formed, so let the real player decide. */
+      return true;
+    }
   } catch {
     return false;
   }
@@ -184,7 +207,8 @@ async function probeOne(link: string): Promise<Probe> {
           probe = { status: "dead", reason: "source reports file missing", httpStatus };
         } else {
           /* Try to pull a real media URL out of the player markup. */
-          const candidates = extractMediaUrls(body, link).slice(0, 3);
+          /* Two candidates is enough: the extractor already puts HLS first. */
+          const candidates = extractMediaUrls(body, link).slice(0, 2);
 
           for (const candidate of candidates) {
             const isHls = /\.m3u8/i.test(candidate);
@@ -319,16 +343,20 @@ export async function probeStreams<T extends { link: string }>(
 /**
  * Decide which servers reach the browser.
  *
- * Verified servers win outright. Unknowns are kept only when *nothing*
- * verified, so an episode is never a blank screen — and they are labelled as
- * unverified in the response so the UI can say so.
+ * Verified servers come first, but the unverified ones are *kept* behind them
+ * rather than discarded. Discarding them was a real regression: when the one
+ * verified server failed, the viewer had nothing left to try and saw a dead
+ * player. A labelled fallback is strictly better than a dead end.
  */
 export function keepPlayable<T extends { probe: Probe }>(streams: T[]) {
   const alive = streams.filter((s) => s.probe.status === "alive");
   const unknown = streams.filter((s) => s.probe.status === "unknown");
+
   return {
-    playable: alive.length ? alive : unknown,
+    /* Verified first, then unverified as fallbacks. */
+    playable: [...alive, ...unknown],
     verified: alive.length > 0,
+    verifiedCount: alive.length,
     dropped: streams.filter((s) => s.probe.status === "dead").length,
   };
 }

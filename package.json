@@ -7,7 +7,9 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test:media": "tsx lib/mediaExtract.test.ts"
+    "test:media": "tsx lib/mediaExtract.test.ts",
+    "test:stream": "tsx lib/streamProbe.test.ts",
+    "test": "npm run test:media && npm run test:stream"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

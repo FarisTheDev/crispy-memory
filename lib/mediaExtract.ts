@@ -244,6 +244,54 @@ export function looksLikeHls(body: string): boolean {
   return head.startsWith("#EXTM3U");
 }
 
+/** True when a URI points at a playlist rather than a media segment. */
+export function isPlaylistUri(uri: string): boolean {
+  try {
+    const u = new URL(uri, "https://placeholder.invalid");
+    return /\.m3u8$/i.test(u.pathname);
+  } catch {
+    return /\.m3u8(\?|#|$)/i.test(uri);
+  }
+}
+
+/**
+ * Prepare a playlist for the client: strip ads, then route only *playlists*
+ * through our proxy and leave segments pointing at the CDN.
+ *
+ * Proxying every segment pushes all video bytes through a serverless function,
+ * which is slow, hits response limits and fails on CDNs that reject foreign
+ * intermediaries — the original cause of "this server stopped responding".
+ * Playlists are tiny, so proxying those (to clean out ad breaks) is cheap and
+ * safe; segments should stream straight from the CDN.
+ */
+export function cleanPlaylistForPlayback(
+  playlist: string,
+  baseUrl: string,
+  proxyPlaylist: (target: string) => string,
+): string {
+  const cleaned = stripAdsFromPlaylist(playlist);
+
+  const mapUri = (raw: string): string => {
+    const abs = absolutise(raw, baseUrl);
+    if (!abs) return raw;
+    return isPlaylistUri(abs) ? proxyPlaylist(abs) : abs;
+  };
+
+  return cleaned
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith("#")) {
+        if (!/URI="/i.test(trimmed)) return line;
+        return trimmed.replace(/URI="([^"]+)"/gi, (_all, target: string) => `URI="${mapUri(target)}"`);
+      }
+      return mapUri(trimmed);
+    })
+    .join("\n");
+}
+
 /**
  * Point every URI in a playlist at our proxy, preserving the query we need to
  * fetch it with the right Referer.

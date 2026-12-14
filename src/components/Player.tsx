@@ -323,20 +323,33 @@ export function Player({
 
         <div
           ref={videoRef}
-          className={`absolute inset-0 ${!loading && !error && playsDirect ? "" : "hidden"}`}
+          className={`absolute inset-0 ${
+            !loading && !error && playsDirect && !playbackError ? "" : "hidden"
+          }`}
         />
 
         {!loading && !error && playbackError && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-chassis-deep/95 px-6 text-center">
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-4 bg-chassis-deep px-6 text-center">
             <AlertTriangle size={24} className="text-signal" />
             <p className="max-w-[46ch] text-[14px] font-medium text-bright">{playbackError}</p>
+            <p className="max-w-[44ch] text-[11.5px] leading-relaxed text-dimmer">
+              This source stopped serving video. Switch to another server below, or open the
+              source directly in a new tab.
+            </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
+              {streams.length > 1 && (
+                <button
+                  onClick={() => setIndex((i) => (i + 1) % streams.length)}
+                  className="flex items-center gap-2 rounded-xl border border-white/10 px-4 py-2.5 text-[12px] font-medium text-bright hover:border-white/20"
+                >
+                  <RefreshCw size={13} /> Next server
+                </button>
+              )}
               <button
-                onClick={() => setIndex((i) => (i + 1) % Math.max(streams.length, 1))}
-                className="flex items-center gap-2 rounded-xl border border-white/10 px-4 py-2.5 text-[12px] font-medium text-bright hover:border-white/20"
-                disabled={streams.length < 2}
+                onClick={() => setAttempt((a) => a + 1)}
+                className="flex items-center gap-2 rounded-xl border border-white/10 px-4 py-2.5 text-[12px] font-medium text-dim hover:border-white/20 hover:text-bright"
               >
-                <RefreshCw size={13} /> Next server
+                <RefreshCw size={13} /> Recheck servers
               </button>
               {active && (
                 <a

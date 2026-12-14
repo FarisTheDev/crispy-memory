@@ -1,9 +1,5 @@
 import { NextResponse } from "next/server";
-import {
-  looksLikeHls,
-  rewritePlaylistUrls,
-  stripAdsFromPlaylist,
-} from "@/lib/mediaExtract";
+import { cleanPlaylistForPlayback, looksLikeHls } from "@/lib/mediaExtract";
 
 /**
  * HLS proxy with ad removal.
@@ -101,7 +97,8 @@ export async function GET(req: Request) {
       const proxyUrl = (t: string) =>
         `/api/hls?u=${encodeURIComponent(t)}${referer ? `&r=${encodeURIComponent(referer)}` : ""}`;
 
-      const cleaned = rewritePlaylistUrls(stripAdsFromPlaylist(body), allowed.toString(), proxyUrl);
+      /* Only playlists are proxied; segments go straight to the CDN. */
+      const cleaned = cleanPlaylistForPlayback(body, allowed.toString(), proxyUrl);
 
       return new NextResponse(cleaned, {
         status: 200,
