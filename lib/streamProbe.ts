@@ -34,6 +34,11 @@ export interface Probe {
   playableUrl?: string;
   /** True when playableUrl is an HLS playlist. */
   hls?: boolean;
+  /**
+   * URL an iframe should load when no direct media URL could be extracted.
+   * The API's `play_url` proxy goes here, *not* the raw stream `link`.
+   */
+  embedUrl?: string;
 }
 
 export interface ProbedStream {
@@ -165,11 +170,40 @@ async function confirmHls(url: string): Promise<boolean> {
   }
 }
 
-/** Probe one link and decide whether it can genuinely produce video. */
-async function probeOne(link: string): Promise<Probe> {
-  const cached = fromCache(link);
+/**
+ * Probe one server and decide whether it can genuinely produce video.
+ *
+ * `candidates` is ordered best-first by the API docs contract:
+ * play_url (the API's player proxy) → video_url → link. The first candidate
+ * that yields real media wins, and its URL is recorded so the client can play
+ * it directly. If none yields media but a candidate still looks like a live
+ * player, `embedUrl` records which one an iframe should load.
+ */
+async function probeOne(candidates: string[]): Promise<Probe> {
+  const cacheKey = candidates[0] ?? "";
+  const cached = fromCache(cacheKey);
   if (cached) return cached;
 
+  let best: Probe = { status: "dead", reason: "no candidate URL" };
+
+  for (const link of candidates) {
+    const probe = await probeCandidate(link);
+
+    /* First genuinely playable candidate wins. */
+    if (probe.status === "alive" && probe.playableUrl) {
+      toCache(cacheKey, probe);
+      return probe;
+    }
+    /* Remember a live player so the iframe can at least try it. */
+    if (probe.status !== "dead") best = probe;
+  }
+
+  toCache(cacheKey, best);
+  return best;
+}
+
+/** Inspect a single candidate URL. */
+async function probeCandidate(link: string): Promise<Probe> {
   let probe: Probe;
 
   try {
@@ -208,9 +242,9 @@ async function probeOne(link: string): Promise<Probe> {
         } else {
           /* Try to pull a real media URL out of the player markup. */
           /* Two candidates is enough: the extractor already puts HLS first. */
-          const candidates = extractMediaUrls(body, link).slice(0, 2);
+          const media = extractMediaUrls(body, link).slice(0, 2);
 
-          for (const candidate of candidates) {
+          for (const candidate of media) {
             const isHls = /\.m3u8/i.test(candidate);
             const ok = isHls ? await confirmHls(candidate) : await headOk(candidate);
             if (ok) {
@@ -236,13 +270,14 @@ async function probeOne(link: string): Promise<Probe> {
                 playableUrl: nested,
                 hls: /\.m3u8/i.test(nested),
               };
-            } else if (candidates.length || /<iframe[\s>]|<video[\s>]/i.test(body)) {
+            } else if (media.length || /<iframe[\s>]|<video[\s>]/i.test(body)) {
               /* A real player is present but we could not recover its source.
-                 Keep it as an embed: it may still play, just via the host. */
+                 Keep it as an embed: the iframe loads this candidate. */
               probe = {
                 status: "unknown",
                 reason: "player present, source not extractable",
                 httpStatus,
+                embedUrl: link,
               };
             } else {
               probe = { status: "dead", reason: "no player in page", httpStatus };
@@ -255,7 +290,6 @@ async function probeOne(link: string): Promise<Probe> {
     probe = { status: "unknown", reason: "no response to probe" };
   }
 
-  toCache(link, probe);
   return probe;
 }
 
@@ -312,8 +346,14 @@ async function followInnerFrame(body: string, base: string): Promise<string | nu
   return null;
 }
 
-/** Probe a batch with limited concurrency; preserves input order. */
-export async function probeStreams<T extends { link: string }>(
+/**
+ * Probe a batch with limited concurrency; preserves input order.
+ *
+ * Each stream may expose an ordered `candidates` list (play_url first, per the
+ * API docs). When absent, only `link` is probed — so existing callers and
+ * tests keep working unchanged.
+ */
+export async function probeStreams<T extends { link: string; candidates?: string[] }>(
   streams: T[],
 ): Promise<(T & { probe: Probe })[]> {
   const results = new Array<T & { probe: Probe }>(streams.length);
@@ -323,7 +363,9 @@ export async function probeStreams<T extends { link: string }>(
     while (cursor < streams.length) {
       const i = cursor++;
       const stream = streams[i];
-      const probe = await probeOne(stream.link);
+      const list =
+        stream.candidates && stream.candidates.length ? stream.candidates : [stream.link];
+      const probe = await probeOne(list);
       results[i] = { ...stream, probe };
     }
   }

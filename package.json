@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test:media": "tsx lib/mediaExtract.test.ts",
     "test:stream": "tsx lib/streamProbe.test.ts",
-    "test": "npm run test:media && npm run test:stream"
+    "test": "npm run test:media && npm run test:stream && npm run test:api",
+    "test:api": "tsx lib/animeApi.test.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
