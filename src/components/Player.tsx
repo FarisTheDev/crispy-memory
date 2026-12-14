@@ -148,14 +148,17 @@ export function Player({
      document; if the proxied page fails to initialise a player, we remount
      the same server directly on the provider's origin (which always plays). */
   const directEmbed = directEmbedKey === activeKey;
-  const iframeSrc =
+  const embedInfo =
     target?.kind === "embed"
-      ? directEmbed
-        ? target.url
-        : `/api/embed?u=${encodeURIComponent(target.url)}${
-            target.fallback ? `&f=${encodeURIComponent(target.fallback)}` : ""
-          }`
+      ? (target as ReturnType<typeof embedTarget>)
       : null;
+  const iframeSrc = embedInfo
+    ? directEmbed
+      ? embedInfo.url
+      : `/api/embed?u=${encodeURIComponent(embedInfo.url)}${
+          embedInfo.fallback ? `&f=${encodeURIComponent(embedInfo.fallback)}` : ""
+        }`
+    : null;
   const verifiedCount = streams.filter((s) => s.verified).length;
   const playbackError =
     playbackFailure && playbackFailure.key === activeKey ? playbackFailure.message : null;
