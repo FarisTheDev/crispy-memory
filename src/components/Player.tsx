@@ -49,20 +49,30 @@ const isDirect = (u: string) => /\.(m3u8|mp4|mkv|webm)(\?|$)/i.test(u);
  * Referer it expects. Only when nothing could be resolved do we fall back to
  * embedding the provider's iframe (which is where the ads live).
  */
-/** The embed URL for a stream, served same-origin through /api/embed. */
-function embedTarget(stream: Stream): { kind: "embed"; url: string } {
-  /* Primary target is the RAW source embed (`link`): the API's own play_url
-     proxy times out in practice ("timeout of 10000ms exceeded") and served an
-     unstyled, broken page — while the raw embed is what played fine before.
-     play_url becomes the fallback.
-     The raw embed is loaded through /api/embed, served from our origin with a
-     pop-up shim injected before the provider's scripts run — this is what
-     removes the window.open ad without sandboxing (which breaks playback). */
-  /* The RAW provider embed (`link`) leads — that is what played correctly
-     before. play_url (the API's player proxy) is the fallback, because it has
-     been seen timing out and serving an unstyled page. */
-  const raw = stream.link || stream.embedUrl || stream.play_url || "";
-  return { kind: "embed", url: raw };
+/**
+ * The embed URL for a stream.
+ *
+ * The API reference is explicit: use `play_url` as the iframe `src`, not
+ * `link`. Its player route detects direct HLS/MP4 and rewrites nested frames
+ * for us, which is why direct `link` embeds broke intermittently.
+ *
+ * So play_url leads. Its proxy can be slow (upstream up to 25s), which is why
+ * the earlier "timeout of 10000ms exceeded" appeared — the raw `link` is kept
+ * as the fallback in /api/embed's `f` parameter, and the shell will still
+ * remount directly if the proxied page yields no player.
+ */
+function embedTarget(stream: Stream): { kind: "embed"; url: string; fallback?: string } {
+  /* play_url FIRST — the API reference requires it as the iframe src.
+     (embedUrl is whatever candidate the *probe* found playable, which may be
+     the raw link; it is used only when no play_url exists at all.) */
+  const primary = stream.play_url || stream.embedUrl || stream.link || "";
+  const fallback =
+    stream.embedUrl && stream.embedUrl !== primary
+      ? stream.embedUrl
+      : stream.link && stream.link !== primary
+        ? stream.link
+        : undefined;
+  return { kind: "embed", url: primary, fallback };
 }
 
 function playTarget(stream: Stream | null): { kind: "direct" | "embed"; url: string } | null {
@@ -142,7 +152,9 @@ export function Player({
     target?.kind === "embed"
       ? directEmbed
         ? target.url
-        : `/api/embed?u=${encodeURIComponent(target.url)}`
+        : `/api/embed?u=${encodeURIComponent(target.url)}${
+            target.fallback ? `&f=${encodeURIComponent(target.fallback)}` : ""
+          }`
       : null;
   const verifiedCount = streams.filter((s) => s.verified).length;
   const playbackError =

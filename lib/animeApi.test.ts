@@ -4,7 +4,7 @@
  * Focus: `streamCandidates` ordering, which encodes the API docs contract —
  * play_url (the proxy player) is what playback must use, not the raw link.
  */
-import { streamCandidates, type ApiStream } from "./animeApi";
+import { streamCandidates, providerForUrl, type ApiStream } from "./animeApi";
 
 let pass = 0;
 const failures: string[] = [];
@@ -126,6 +126,17 @@ check(
   ),
   ["https://player.example/e/abc.html", "https://api.example/toonstream/play?url=x"],
 );
+
+/* ------------------------------------------------------------------ */
+/* providerForUrl — routes a source URL to the scraper that owns it     */
+/* ------------------------------------------------------------------ */
+
+check("tooniboy -> toonstream", providerForUrl("https://tooniboy.xyz/episode/x-1x1/"), "toonstream");
+check("animesalt -> animesalt", providerForUrl("https://animesalt.cx/anime/x/"), "animesalt");
+check("animesalt subdomain -> animesalt", providerForUrl("https://www.animesalt.cx/episode/y/"), "animesalt");
+check("unknown host -> undefined", providerForUrl("https://example.com/series/z/"), undefined);
+check("case insensitive", providerForUrl("https://TOONIBOY.XYZ/series/a/"), "toonstream");
+check("empty -> undefined", providerForUrl(""), undefined);
 
 if (failures.length) {
   console.error(failures.join("\n"));

@@ -111,9 +111,12 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
-  const q = new URL(req.url).searchParams.get("q") || "";
+  const sp = new URL(req.url).searchParams;
+  const q = sp.get("q") || "";
+  const raw = sp.get("source");
+  const source = raw === "animesalt" || raw === "all" ? raw : "toonstream";
   if (!q) return NextResponse.json({ error: "q required" }, { status: 400 });
-  const res = await searchStreams(q);
+  const res = await searchStreams(q, source);
   if (!res.ok)
     return NextResponse.json({ error: res.message, source: STREAM_API_BASE }, { status: 502 });
   return NextResponse.json({ ...res.data, source: STREAM_API_BASE, route: res.path });

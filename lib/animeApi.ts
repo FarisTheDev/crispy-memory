@@ -36,19 +36,32 @@ export const STREAM_API_BASES = Array.from(
 
 export type Provider = "animesalt" | "toonstream";
 
+/** Which scraper a source page URL belongs to. */
+export function providerForUrl(url: string): Provider | undefined {
+  const u = (url || "").toLowerCase();
+  if (u.includes("animesalt.")) return "animesalt";
+  if (u.includes("tooniboy.") || u.includes("toonstream.")) return "toonstream";
+  return undefined;
+}
+
 /**
- * Ordered probe lists.
+ * Ordered route lists for the current API reference.
  *
- * The current API reference documents:
- *   GET /search or /toonstream/search
+ * Documented endpoints:
+ *   GET /search?q=&source=toonstream|animesalt|all
  *   GET /toonstream/episodes?url=&season=
  *   GET /toonstream/streams?url=
+ *   GET /animesalt/search?q=
+ *   GET /animesalt/episodes?url=&season=
+ *   GET /animesalt/streams?url=
+ *   GET /toonstream/play?url=      (HTML player proxy)
+ *   GET /toonstream/embed?url=     (recursive frame proxy)
  *   GET /tmdb/episode-thumbnail?title=&season=&episode=
  *   GET /status
  *
- * The older `/animesalt/*` routes are no longer documented; they are kept last
- * only so an undeclared legacy deployment still answers. Documented routes
- * therefore come first to avoid wasting a request on every lookup.
+ * Both scrapers exist, but ToonStream is the richer source (it has seasons,
+ * Hindi/Multi-Audio tracks and the working player proxy), so it leads.
+ * AnimeSalt is the alternative and fallback.
  */
 const ROUTES = {
   search: ["/search", "/toonstream/search", "/animesalt/search"],
@@ -93,12 +106,20 @@ async function probe<T>(path: string, params: Record<string, string>): Promise<T
 export async function streamFetch<T>(
   route: RouteKey,
   params: Record<string, string>,
+  opts: { provider?: Provider } = {},
 ): Promise<StreamApiResult<T>> {
   let lastStatus = 0;
   const probed: { url: string; status: number }[] = [];
 
+  /* Put the requested provider's route(s) first so a known ToonStream URL is
+     not wasted against the AnimeSalt route (and vice versa). */
+  const paths =
+    opts.provider === "animesalt"
+      ? [...ROUTES[route]].sort((a, b) => Number(!a.startsWith("/animesalt")) - Number(!b.startsWith("/animesalt")))
+      : [...ROUTES[route]];
+
   for (const base of STREAM_API_BASES) {
-    for (const path of ROUTES[route]) {
+    for (const path of paths) {
       const url = new URL(base + path);
       for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
       try {
@@ -270,17 +291,34 @@ export async function checkApiHealth(): Promise<ApiHealth> {
 
 const searchCache = new Map<string, ApiSearchPayload>();
 
-/** Unified Hindi-first search against the streaming host. */
-export async function searchStreams(q: string): Promise<StreamApiResult<ApiSearchPayload>> {
-  const key = q.trim().toLowerCase();
-  if (!key) return { ok: false, status: 400, message: "Query required" };
+/** Search source selector accepted by GET /search. */
+export type SearchSource = "toonstream" | "animesalt" | "all";
+
+/**
+ * Unified Hindi-first search against the streaming host.
+ *
+ * The API's `source` query selects the scraper: `toonstream` (default),
+ * `animesalt`, or `all`. Results are cached per (query, source) so switching
+ * source does not reuse the wrong provider's payload.
+ */
+export async function searchStreams(
+  q: string,
+  source: SearchSource = "toonstream",
+): Promise<StreamApiResult<ApiSearchPayload>> {
+  const key = `${source}:${q.trim().toLowerCase()}`;
+  if (!q.trim()) return { ok: false, status: 400, message: "Query required" };
   const cached = searchCache.get(key);
   if (cached) return { ok: true, data: cached, path: "/search" };
 
-  const res = await streamFetch<ApiSearchPayload>("search", { q });
+  /* `toonstream` is the API default; sending it explicitly is harmless and
+     keeps the cache key honest. `source=all` is only used where asked for. */
+  const params: Record<string, string> = { q };
+  if (source !== "toonstream") params.source = source;
+
+  const res = await streamFetch<ApiSearchPayload>("search", params);
   if (res.ok) {
     searchCache.set(key, res.data);
-    if (searchCache.size > 60) searchCache.delete(searchCache.keys().next().value!);
+    if (searchCache.size > 80) searchCache.delete(searchCache.keys().next().value!);
   }
   return res;
 }
@@ -304,13 +342,23 @@ export function titleVariants(title: string): string[] {
   return out.slice(0, 3);
 }
 
-export async function resolveSeriesUrl(title: string): Promise<string | null> {
-  const key = title.trim().toLowerCase();
-  if (!key) return null;
+/**
+ * Resolve a title to its series page URL on a given provider.
+ *
+ * `source` selects the scraper: toonstream leads (richer catalog + working
+ * player proxy); animesalt is the alternative. The cache is per-provider so a
+ * toonstream miss does not mask an animesalt hit.
+ */
+export async function resolveSeriesUrl(
+  title: string,
+  source: "toonstream" | "animesalt" = "toonstream",
+): Promise<string | null> {
+  const key = `${source}:${title.trim().toLowerCase()}`;
+  if (!title.trim()) return null;
   if (seriesCache.has(key)) return seriesCache.get(key) ?? null;
 
   const ask = async (query: string): Promise<string | null> => {
-    const res = await searchStreams(query);
+    const res = await searchStreams(query, source);
     if (!res.ok || !res.data.results?.length) return null;
 
     const v = query.trim().toLowerCase();
@@ -353,10 +401,13 @@ export async function getEpisodes(
   seriesUrl: string,
   season: number | string,
 ): Promise<StreamApiResult<ApiEpisodesPayload>> {
-  return streamFetch<ApiEpisodesPayload>("episodes", {
-    url: seriesUrl,
-    season: String(season),
-  });
+  /* Route to the scraper that owns this URL (tooniboy -> toonstream,
+     animesalt.cx -> animesalt), so we do not probe the wrong route first. */
+  return streamFetch<ApiEpisodesPayload>(
+    "episodes",
+    { url: seriesUrl, season: String(season) },
+    { provider: providerForUrl(seriesUrl) },
+  );
 }
 
 /**
@@ -434,7 +485,11 @@ export function pickHindiStream(streams: ApiStream[]): ApiStream | null {
 export async function getStreams(
   episodeUrl: string,
 ): Promise<StreamApiResult<ApiStreamsPayload>> {
-  const res = await streamFetch<ApiStreamsPayload>("streams", { url: episodeUrl });
+  const res = await streamFetch<ApiStreamsPayload>(
+    "streams",
+    { url: episodeUrl },
+    { provider: providerForUrl(episodeUrl) },
+  );
   if (res.ok) res.data.streams = orderStreams(res.data.streams ?? []);
   return res;
 }
@@ -453,33 +508,20 @@ export async function getEpisodeThumbnail(
   return res.ok ? res.data : null;
 }
 
-/** Convenience for the watch page: everything needed to press play. */
-export async function resolveEpisodeStream(opts: {
-  title: string;
-  season: number;
-  episode: number;
-}) {
-  const seriesUrl = await resolveSeriesUrl(opts.title);
+/** One provider attempt: resolve series -> episode -> streams. */
+async function attemptProvider(
+  provider: Provider,
+  opts: { title: string; season: number; episode: number },
+) {
+  const seriesUrl = await resolveSeriesUrl(opts.title, provider);
   if (!seriesUrl) {
-    const probe = await searchStreams(opts.title);
-    return {
-      ok: false as const,
-      message: probe.ok
-        ? `The ToonsWorld API found no series entry for “${opts.title}” yet.`
-        : probe.message,
-      probed: probe.ok ? [] : (probe.probed ?? []),
-      stage: "search",
-    };
+    return { ok: false as const, stage: "search" as const, message: `No ${provider} series entry for “${opts.title}”.` };
   }
 
   const episodesRes = await getEpisodes(seriesUrl, opts.season);
-  if (!episodesRes.ok)
-    return {
-      ok: false as const,
-      message: episodesRes.message,
-      probed: episodesRes.probed ?? [],
-      stage: "episodes",
-    };
+  if (!episodesRes.ok) {
+    return { ok: false as const, stage: "episodes" as const, message: episodesRes.message, probed: episodesRes.probed ?? [] };
+  }
 
   const ep =
     episodesRes.data.episodes.find(
@@ -487,31 +529,22 @@ export async function resolveEpisodeStream(opts: {
     ) ?? episodesRes.data.episodes[opts.episode - 1];
 
   if (!ep) {
-    return {
-      ok: false as const,
-      message: `Episode ${opts.season}×${opts.episode} not found on the source.`,
-      probed: [],
-      stage: "episodes",
-    };
+    return { ok: false as const, stage: "episodes" as const, message: `Episode ${opts.season}×${opts.episode} not found on ${provider}.`, probed: [] };
   }
 
   const streamsRes = await getStreams(ep.link);
-  if (!streamsRes.ok)
-    return {
-      ok: false as const,
-      message: streamsRes.message,
-      probed: streamsRes.probed ?? [],
-      stage: "streams",
-    };
+  if (!streamsRes.ok) {
+    return { ok: false as const, stage: "streams" as const, message: streamsRes.message, probed: streamsRes.probed ?? [] };
+  }
 
   const streams = orderStreams(streamsRes.data.streams ?? []);
   const chosen = pickHindiStream(streams);
 
   return {
     ok: true as const,
-    seriesUrl,
     stage: "ok" as const,
-    probed: [],
+    provider,
+    seriesUrl,
     seriesTitle: episodesRes.data.title,
     seasons: episodesRes.data.seasons ?? [],
     episodes: episodesRes.data.episodes ?? [],
@@ -519,7 +552,48 @@ export async function resolveEpisodeStream(opts: {
     streams,
     downloads: streamsRes.data.downloads ?? [],
     chosen,
-    provider: streamsRes.path,
+    path: streamsRes.path,
     isHindi: /hindi|multi/i.test(chosen?.language ?? ""),
+  };
+}
+
+/**
+ * Convenience for the watch page: everything needed to press play.
+ *
+ * Tries ToonStream first (richer catalog, seasons, Hindi/Multi-Audio, and the
+ * working player proxy). Falls back to AnimeSalt when ToonStream has no series,
+ * episode, or streams — so one scraper being down or missing a title does not
+ * mean a blank player. `provider` reports which one actually served.
+ */
+export async function resolveEpisodeStream(opts: {
+  title: string;
+  season: number;
+  episode: number;
+}) {
+  const first = await attemptProvider("toonstream", opts);
+  if (first.ok) {
+    return {
+      ...first,
+      probed: [],
+    };
+  }
+
+  const second = await attemptProvider("animesalt", opts);
+  if (second.ok) {
+    return { ...second, probed: [] };
+  }
+
+  /* Neither provider worked — report the first stage that failed and its
+     diagnostics so the UI can say something specific. */
+  const probe = await searchStreams(opts.title, "all");
+  const searchedNothing = first.stage === "search" && !probe.ok;
+
+  return {
+    ok: false as const,
+    message: searchedNothing
+      ? probe.message
+      : `${first.message} (and AnimeSalt had no match either.)`,
+    probed: searchedNothing ? (probe.probed ?? []) : (first.probed ?? second.probed ?? []),
+    stage: first.stage,
   };
 }
