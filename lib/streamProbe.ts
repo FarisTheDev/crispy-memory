@@ -53,6 +53,10 @@ export interface ProbedStream {
    came back "unknown" — which the UI then presented as barely working. */
 const TIMEOUT_MS = 4500;
 const CONCURRENCY = 12;
+/* Each server now walks up to 3 candidates, so the batch ceiling has to be
+   large enough for the slowest chain or every server times out together —
+   which is what collapsed the list to "1 verified" after the API change. */
+const CANDIDATE_TIMEOUT_MS = 3500;
 const CACHE_TTL_MS = 6 * 60 * 1000;
 const MAX_BODY_BYTES = 400_000;
 /** Ceiling for the whole batch so the page never hangs. */
@@ -83,10 +87,15 @@ const DEAD_MARKERS: RegExp[] = [
 
 const cache = new Map<string, { at: number; probe: Probe }>();
 
+/* Failures are cached briefly so a slow or dead proxy is not re-probed on
+   every page load — each miss costs a full round-trip through the API host. */
+const FAILURE_TTL_MS = 60 * 1000;
+
 function fromCache(link: string): Probe | null {
   const hit = cache.get(link);
   if (!hit) return null;
-  if (Date.now() - hit.at > CACHE_TTL_MS) {
+  const ttl = hit.probe.status === "alive" ? CACHE_TTL_MS : FAILURE_TTL_MS;
+  if (Date.now() - hit.at > ttl) {
     cache.delete(link);
     return null;
   }
@@ -186,20 +195,49 @@ async function probeOne(candidates: string[]): Promise<Probe> {
 
   let best: Probe = { status: "dead", reason: "no candidate URL" };
 
-  for (const link of candidates) {
-    const probe = await probeCandidate(link);
+  /* Probe candidates in parallel, then pick by priority.
+     Walking them one by one meant a dead play_url cost a full timeout before
+     the raw link was even tried — three timeouts per server, and the batch
+     budget expired before anything finished. Parallel probing makes the worst
+     case a single timeout. */
+  const settled = await Promise.all(
+    candidates.map(async (link) => ({
+      link,
+      probe: await probeCandidateWithTimeout(link, CANDIDATE_TIMEOUT_MS),
+    })),
+  );
 
-    /* First genuinely playable candidate wins. */
+  for (const { probe } of settled) {
+    /* First genuinely playable candidate wins, in candidate order. */
     if (probe.status === "alive" && probe.playableUrl) {
       toCache(cacheKey, probe);
       return probe;
     }
-    /* Remember a live player so the iframe can at least try it. */
-    if (probe.status !== "dead") best = probe;
   }
+
+  /* No direct media: prefer a candidate that answered with an embeddable
+     player over one that merely timed out. Then fall back to any survivor. */
+  best =
+    settled.find(({ probe }) => probe.status !== "dead" && probe.embedUrl)?.probe ??
+    settled.find(({ probe }) => probe.status !== "dead")?.probe ??
+    best;
 
   toCache(cacheKey, best);
   return best;
+}
+
+/** probeCandidate bounded by an explicit timeout, never throwing. */
+async function probeCandidateWithTimeout(link: string, ms: number): Promise<Probe> {
+  try {
+    return await Promise.race([
+      probeCandidate(link),
+      new Promise<Probe>((resolve) =>
+        setTimeout(() => resolve({ status: "unknown", reason: "candidate timed out" }), ms),
+      ),
+    ]);
+  } catch {
+    return { status: "unknown", reason: "candidate failed" };
+  }
 }
 
 /** Inspect a single candidate URL. */

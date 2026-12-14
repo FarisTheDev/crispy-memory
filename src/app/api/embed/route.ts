@@ -1,0 +1,87 @@
+import { NextResponse } from "next/server";
+import { isAllowedTarget, prepareHtml } from "@/lib/embedHtml";
+
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36";
+
+/**
+ * Same-origin embed proxy with pop-up neutralisation.
+ *
+ * The provider's player page opens exactly one pop-up when you press play
+ * (a `window.open()` call in its click handler). We cannot intercept that from
+ * the parent page — the iframe is cross-origin — and we cannot use the
+ * `sandbox` attribute, because these hosts detect it and refuse to play at
+ * all ("not available due to sandboxed iframe").
+ *
+ * Proxying the page through our own origin solves both: the iframe loads a
+ * document on OUR origin, so we can inject a shim that disables `window.open`
+ * and strips `target="_blank"` before the provider's scripts run. The host
+ * cannot see a sandbox, so it does not object.
+ */
+
+export const dynamic = "force-dynamic";
+
+export async function GET(req: Request) {
+  const params = new URL(req.url).searchParams;
+  const target = params.get("u");
+  const allowed = target ? isAllowedTarget(target) : null;
+
+  if (!allowed) {
+    return NextResponse.json({ error: "u (target url) is required" }, { status: 400 });
+  }
+
+  /* `f` is an optional fallback target: the raw stream link. The API's
+     play_url proxy can itself time out ("timeout of 10000ms exceeded"), in
+     which case the direct embed is a better outcome than an error page. */
+  const candidates: URL[] = [allowed];
+  const fallbackParam = params.get("f");
+  if (fallbackParam) {
+    const fb = isAllowedTarget(fallbackParam);
+    if (fb && fb.toString() !== allowed.toString()) candidates.push(fb);
+  }
+
+  for (const candidate of candidates) {
+    let upstream: Response;
+    try {
+      upstream = await fetch(candidate.toString(), {
+        headers: {
+          "user-agent": UA,
+          accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "accept-language": "en-US,en;q=0.9,hi;q=0.8",
+          referer: candidate.origin + "/",
+        },
+        cache: "no-store",
+        redirect: "follow",
+        signal: AbortSignal.timeout(9_000),
+      });
+    } catch {
+      continue;
+    }
+
+    if (!upstream.ok) continue;
+
+    const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
+    if (!contentType.includes("html")) continue;
+
+    let html: string;
+    try {
+      html = await upstream.text();
+    } catch {
+      continue;
+    }
+    if (!html.trim()) continue;
+
+    return new NextResponse(prepareHtml(html, candidate.toString()), {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        /* Allow the page to be framed by our own site. */
+        "content-security-policy": "frame-ancestors 'self'",
+      },
+    });
+  }
+
+  /* Every candidate failed — let the browser try the original directly. */
+  return NextResponse.redirect(allowed.toString(), 307);
+}

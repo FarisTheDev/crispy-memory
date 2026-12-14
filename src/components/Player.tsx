@@ -65,8 +65,14 @@ function playTarget(stream: Stream | null): { kind: "direct" | "embed"; url: str
 
   /* Embed fallback must use the API's player proxy (play_url), never the raw
      stream link — the API docs are explicit that using `link` directly is the
-     usual cause of playback failures and bypasses the proxy entirely. */
-  return { kind: "embed", url: stream.embedUrl || stream.play_url || stream.link };
+     usual cause of playback failures and bypasses the proxy entirely.
+     It is routed through /api/embed so the page is served from our origin,
+     which lets us inject the pop-up shim before the provider's scripts run. */
+  const raw = stream.embedUrl || stream.play_url || stream.link;
+  /* `f` is the fallback: if play_url's proxy times out server-side, the
+     proxy retries with the raw link instead of surfacing an error page. */
+  const fallback = stream.link && stream.link !== raw ? `&f=${encodeURIComponent(stream.link)}` : "";
+  return { kind: "embed", url: `/api/embed?u=${encodeURIComponent(raw)}${fallback}` };
 }
 
 export function Player({
