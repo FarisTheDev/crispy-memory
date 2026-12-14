@@ -8,6 +8,8 @@ import {
   extractMediaUrls,
   stripAdsFromPlaylist,
   rewritePlaylistUrls,
+  cleanPlaylistForPlayback,
+  isPlaylistUri,
   looksLikeHls,
 } from "./mediaExtract";
 
@@ -247,6 +249,35 @@ assert("absolute segment proxied", rewritten.includes(proxy("https://other.examp
 assert("key URI proxied", rewritten.includes(proxy("https://cdn.example.com/v/key.bin")));
 assert("media URI proxied", rewritten.includes(proxy("https://cdn.example.com/v/audio.m3u8")));
 assert("tags preserved", rewritten.includes("#EXT-X-KEY:METHOD=AES-128"));
+
+/* ------------------------------------------------------------------ */
+/* cleanPlaylistForPlayback — segments must NOT be proxied              */
+/* ------------------------------------------------------------------ */
+
+const regression = cleanPlaylistForPlayback(
+  [
+    "#EXTM3U",
+    "#EXT-X-CUE-OUT:20",
+    "https://ads.example.com/preroll/x.ts",
+    "#EXT-X-CUE-IN",
+    "#EXTINF:6,",
+    "seg-1.ts",
+    "#EXT-X-STREAM-INF:BANDWIDTH=1000",
+    "v2/index.m3u8",
+  ].join("\n"),
+  "https://cdn.example.com/v1/",
+  proxy,
+);
+
+assert("segment stays on the CDN", regression.includes("https://cdn.example.com/v1/seg-1.ts"));
+assert("segment is not proxied", !regression.includes(proxy("https://cdn.example.com/v1/seg-1.ts")));
+assert("nested playlist is proxied", regression.includes(proxy("https://cdn.example.com/v1/v2/index.m3u8")));
+assert("ads still stripped", !regression.includes("ads.example.com") && !regression.includes("CUE-OUT"));
+
+assert("isPlaylistUri .m3u8", isPlaylistUri("https://a.com/x/index.m3u8"));
+assert("isPlaylistUri with query", isPlaylistUri("https://a.com/x/index.m3u8?t=1"));
+assert("isPlaylistUri rejects seg", !isPlaylistUri("https://a.com/x/seg-1.ts"));
+assert("isPlaylistUri rejects mp4", !isPlaylistUri("https://a.com/x/v.mp4"));
 
 /* ------------------------------------------------------------------ */
 /* looksLikeHls                                                        */
