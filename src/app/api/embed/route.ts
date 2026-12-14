@@ -21,6 +21,27 @@ const UA =
 
 export const dynamic = "force-dynamic";
 
+/* Short-lived HTML cache so repeated watches of the same server do not
+   re-fetch through the proxy on every page load (this counts as a Vercel
+   function invocation each time). */
+const HTML_TTL_MS = 45_000;
+const htmlCache = new Map<string, { at: number; html: string; url: string }>();
+
+function fromHtmlCache(key: string) {
+  const hit = htmlCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > HTML_TTL_MS) {
+    htmlCache.delete(key);
+    return null;
+  }
+  return hit;
+}
+
+function toHtmlCache(key: string, html: string, url: string) {
+  if (htmlCache.size > 60) htmlCache.clear();
+  htmlCache.set(key, { at: Date.now(), html, url });
+}
+
 export async function GET(req: Request) {
   const params = new URL(req.url).searchParams;
   const target = params.get("u");
@@ -41,6 +62,18 @@ export async function GET(req: Request) {
   }
 
   for (const candidate of candidates) {
+    const cached = fromHtmlCache(candidate.toString());
+    if (cached) {
+      return new NextResponse(prepareHtml(cached.html, cached.url), {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "content-security-policy": "frame-ancestors 'self'",
+        },
+      });
+    }
+
     let upstream: Response;
     try {
       upstream = await fetch(candidate.toString(), {
@@ -71,7 +104,14 @@ export async function GET(req: Request) {
     }
     if (!html.trim()) continue;
 
-    return new NextResponse(prepareHtml(html, candidate.toString()), {
+    /* Use the FINAL url after redirects for <base>: provider pages often
+       redirect (e.g. /e/abc.html -> /embed/xyz/), and relative assets must
+       resolve against where the document actually ended up. */
+    const finalUrl = upstream.url || candidate.toString();
+
+    toHtmlCache(candidate.toString(), html, finalUrl);
+
+    return new NextResponse(prepareHtml(html, finalUrl), {
       status: 200,
       headers: {
         "content-type": "text/html; charset=utf-8",

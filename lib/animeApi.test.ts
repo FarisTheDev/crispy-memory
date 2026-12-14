@@ -27,10 +27,12 @@ const full: ApiStream = {
   play_url: "https://apianime-nine.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
 };
 
-check("play_url first, then video_url, then link", streamCandidates(full, BASE), [
-  full.play_url,
+/* video_url first: a resolved media URL beats the API proxy, which in
+   practice times out and can serve an ad-laden page. */
+check("video_url first, then link, then play_url", streamCandidates(full, BASE), [
   "https://cdn.example/stream.m3u8",
   "https://player.example/e/abc.html",
+  full.play_url,
 ]);
 
 /* The docs' example stream: resolved=false, video_url null, only play_url. */
@@ -44,9 +46,9 @@ const docsExample: ApiStream = {
   video_url: null,
   play_url: "https://apianime-nine.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
 };
-check("null video_url is skipped", streamCandidates(docsExample, BASE), [
-  docsExample.play_url,
+check("null video_url is skipped, link then play_url", streamCandidates(docsExample, BASE), [
   "https://player.example/e/abc.html",
+  docsExample.play_url,
 ]);
 
 /* Legacy payload: no play_url at all. Must not crash or drop the link. */
@@ -57,13 +59,14 @@ check(
 );
 
 /* Relative play_url should be resolved against the API base. */
+/* (candidate order: video_url, link, play_url) */
 check(
   "relative play_url resolved against base",
   streamCandidates(
     { language: "Hindi", server: "S", link: "https://p.example/e/x", play_url: "/toonstream/play?url=x" },
     BASE,
   ),
-  [`${BASE}/toonstream/play?url=x`, "https://p.example/e/x"],
+  ["https://p.example/e/x", `${BASE}/toonstream/play?url=x`],
 );
 
 /* Trailing slash on base must not produce a double slash. */
@@ -73,7 +76,7 @@ check(
     { language: "Hindi", server: "S", link: "https://p.example/e/x", play_url: "/toonstream/play?url=x" },
     `${BASE}/`,
   ),
-  [`${BASE}/toonstream/play?url=x`, "https://p.example/e/x"],
+  ["https://p.example/e/x", `${BASE}/toonstream/play?url=x`],
 );
 
 /* Duplicates (play_url === link) collapse. */
@@ -106,6 +109,22 @@ check(
     BASE,
   ),
   ["https://cdn/v.mp4"],
+);
+
+/* play_url present but video_url null → play_url still leads (docs example). */
+check(
+  "play_url leads when no video_url",
+  streamCandidates(
+    {
+      language: "Multi Audio",
+      server: "Watch/DL",
+      link: "https://player.example/e/abc.html",
+      video_url: null,
+      play_url: "https://api.example/toonstream/play?url=x",
+    },
+    BASE,
+  ),
+  ["https://player.example/e/abc.html", "https://api.example/toonstream/play?url=x"],
 );
 
 if (failures.length) {

@@ -42,7 +42,7 @@ const out = prepareHtml(page, SRC);
 
 assert("shim injected", out.includes("window.open"));
 assert("shim runs before provider body", out.indexOf("window.open") < out.indexOf("<p>hi</p>"));
-assert("window.open is reassigned to noop", out.includes("window.open = noop"));
+assert("window.open is overridden", out.includes("window.open") && out.includes("fakeOpen"));
 assert("target=_blank neutralised", out.includes('target="_blank"'));
 assert("base href injected", out.includes(`<base href="${SRC}">`));
 assert("original content preserved", out.includes("<p>hi</p>") && out.includes("<title>P</title>"));
@@ -58,28 +58,18 @@ const frag = "<div>just a fragment</div>";
 const out3 = prepareHtml(frag, SRC);
 assert("fragment gets shim prepended", out3.includes("window.open") && out3.includes("just a fragment"));
 
-/* Nested iframe must be routed back through the proxy. */
+/* Nested iframes must be left alone — re-proxying them broke players. */
 const nested = `<html><head></head><body><iframe src="https://cdn.example/embed/xyz"></iframe></body></html>`;
 const out4 = prepareHtml(nested, SRC);
-assert(
-  "nested iframe proxied through /api/embed",
-  out4.includes("/api/embed?u=") && out4.includes(encodeURIComponent("https://cdn.example/embed/xyz")),
-  out4,
-);
+assert("nested iframe left on its original URL", out4.includes('src="https://cdn.example/embed/xyz"'), out4);
+assert("nested iframe not rewritten through proxy", !out4.includes("/api/embed?u="), out4);
 
-/* Relative nested iframe resolves against the provider page. */
-const relNested = `<body><iframe src="/embed/local"></iframe></body>`;
-const out5 = prepareHtml(relNested, SRC);
-assert(
-  "relative nested iframe resolved + proxied",
-  out5.includes(encodeURIComponent("https://player.example/embed/local")),
-  out5,
-);
-
-/* Private nested iframe must NOT be proxied (SSRF guard applied). */
-const privNested = `<body><iframe src="http://127.0.0.1/secret"></iframe></body>`;
-const out6 = prepareHtml(privNested, SRC);
-assert("private nested iframe left untouched", !out6.includes("/api/embed?u="), out6);
+/* The shim's window.open must return a mock window, not null, or provider
+   players throw when they call .focus() on the result (the white-player bug). */
+assert("window.open returns a mock window, not null", out.includes("mockWin") && out.includes("return mockWin"), out);
+assert("mock window has focus/close stubs", out.includes("focus: function(){}"));
+assert("window.open is non-writable + non-configurable", out.includes("writable: false") && out.includes("configurable: false"));
+assert("no direct null return", !out.includes("return null; };"));
 
 /* Quotes in the source URL must not break the base tag. */
 const quoted = prepareHtml("<head></head>", 'https://x.example/a"b');
