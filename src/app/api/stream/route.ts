@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { resolveEpisodeStream, searchStreams, pickHindiStream, STREAM_API_BASE } from "@/lib/animeApi";
+import {
+  resolveEpisodeStream,
+  searchStreams,
+  pickHindiStream,
+  streamCandidates,
+  STREAM_API_BASE,
+} from "@/lib/animeApi";
 import { probeStreams, keepPlayable } from "@/lib/streamProbe";
 
 /**
@@ -36,16 +42,32 @@ export async function POST(req: Request) {
         )
     );
 
-    const probed = await probeStreams(cleanStreams);
+    /* Candidate order comes straight from the API docs: the player proxy
+       (play_url) first, then any resolved video_url, then the raw link.
+       Probing play_url rather than link is what makes verification reflect
+       what the browser will actually load. */
+    const withCandidates = cleanStreams.map((s) => ({
+      ...s,
+      candidates: streamCandidates(s),
+    }));
+
+    const probed = await probeStreams(withCandidates);
     const { playable, verified, dropped } = keepPlayable(probed);
 
     /* A resolved direct URL lets the client play through our own ad-free
-       player instead of embedding the provider's ad-serving iframe. */
-    const withMedia = playable.map((s) => ({
-      ...s,
-      playableUrl: s.probe.playableUrl,
-      hls: s.probe.hls ?? false,
-    }));
+       player instead of embedding the provider's ad-serving iframe.
+       Otherwise `embedUrl` is the API proxy player the iframe should load. */
+    const withMedia = playable.map((s) => {
+      const { candidates, ...rest } = s;
+      return {
+        ...rest,
+        /* Both are sent to the client so it never has to guess. */
+        play_url: rest.play_url ?? null,
+        playableUrl: s.probe.playableUrl,
+        embedUrl: s.probe.embedUrl ?? s.play_url ?? null,
+        hls: s.probe.hls ?? false,
+      };
+    });
 
     /* Prioritize a server we both verified *and* resolved to real media,
        then the 'Play' server, then Hindi-first order. */

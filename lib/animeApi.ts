@@ -6,12 +6,15 @@
  * The deprecated aniworldtoons.vercel.app host is intentionally absent from
  * this file and must never be reintroduced.
  *
- * The console on that host documents these routes:
+ * Documented routes on that host:
  *   GET /search?q=<query>
  *   GET /toonstream/search?q=<query>
  *   GET /toonstream/episodes?url=<series_url>&season=<n>
  *   GET /toonstream/streams?url=<episode_url>
+ *   GET /toonstream/play?url=<stream_url>      (HTML player proxy)
+ *   GET /toonstream/embed?url=<embed_url>      (recursive frame proxy)
  *   GET /tmdb/episode-thumbnail?title=&season=&episode=
+ *   GET /status
  *
  * Hindi is the primary language for this product, so the `animesalt` provider
  * is tried FIRST for episodes/streams, with the documented `toonstream`
@@ -33,11 +36,24 @@ export const STREAM_API_BASES = Array.from(
 
 export type Provider = "animesalt" | "toonstream";
 
-/** Ordered probe lists — animesalt (Hindi) always wins when it answers. */
+/**
+ * Ordered probe lists.
+ *
+ * The current API reference documents:
+ *   GET /search or /toonstream/search
+ *   GET /toonstream/episodes?url=&season=
+ *   GET /toonstream/streams?url=
+ *   GET /tmdb/episode-thumbnail?title=&season=&episode=
+ *   GET /status
+ *
+ * The older `/animesalt/*` routes are no longer documented; they are kept last
+ * only so an undeclared legacy deployment still answers. Documented routes
+ * therefore come first to avoid wasting a request on every lookup.
+ */
 const ROUTES = {
-  search: ["/search", "/animesalt/search", "/toonstream/search"],
-  episodes: ["/animesalt/episodes", "/toonstream/episodes"],
-  streams: ["/animesalt/streams", "/toonstream/streams"],
+  search: ["/search", "/toonstream/search", "/animesalt/search"],
+  episodes: ["/toonstream/episodes", "/animesalt/episodes"],
+  streams: ["/toonstream/streams", "/animesalt/streams"],
   thumbnail: ["/tmdb/episode-thumbnail"],
 } as const;
 
@@ -162,9 +178,20 @@ export interface ApiEpisodesPayload {
 export interface ApiStream {
   language: string;
   server: string;
+  /** Original embed/stream URL from the source page. */
   link: string;
   resolved?: boolean;
   is_bypassed?: boolean;
+  /** Heuristic: "embed" or "download". */
+  type?: string;
+  /** Candidate media URL when the scraper resolved one — not guaranteed direct. */
+  video_url?: string | null;
+  /**
+   * URL of the API's own best-effort player route. This is what the site must
+   * put in the iframe `src`; using `link` directly bypasses the proxy and is
+   * what the API docs call out as the usual cause of playback failures.
+   */
+  play_url?: string | null;
 }
 
 export interface ApiDownload {
@@ -351,6 +378,41 @@ export function orderStreams(streams: ApiStream[]): ApiStream[] {
     return v;
   };
   return [...streams].sort((a, b) => score(b) - score(a));
+}
+
+/**
+ * Candidate playback URLs for a stream, best first.
+ *
+ * Order matters and is prescribed by the API docs:
+ *   1. `play_url`  — the API's framable player proxy (works when the host
+ *                    embed refuses direct framing, and strips some ads)
+ *   2. `video_url` — a media URL the scraper managed to resolve
+ *   3. `link`      — the raw source embed, last resort only
+ *
+ * `play_url` is a route on the API host, so it is absolute in practice, but
+ * older deployments returned it relative — resolve it against the base.
+ */
+export function streamCandidates(s: ApiStream, base = STREAM_API_BASE): string[] {
+  const out: string[] = [];
+  const push = (u?: string | null) => {
+    if (!u) return;
+    const trimmed = u.trim();
+    if (!trimmed) return;
+    let abs = trimmed;
+    if (!/^https?:\/\//i.test(trimmed)) {
+      try {
+        abs = new URL(trimmed, base.endsWith("/") ? base : `${base}/`).toString();
+      } catch {
+        return;
+      }
+    }
+    if (!out.includes(abs)) out.push(abs);
+  };
+
+  push(s.play_url);
+  push(s.video_url);
+  push(s.link);
+  return out;
 }
 
 /** Best Hindi (or multi-audio) direct link for the player. */

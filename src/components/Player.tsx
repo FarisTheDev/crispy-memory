@@ -20,6 +20,10 @@ type Stream = {
   verified?: boolean;
   /** Direct media URL recovered server-side — playable without the embed. */
   playableUrl?: string;
+  /** API player-proxy URL — the iframe src the API docs prescribe. */
+  play_url?: string | null;
+  /** URL an iframe should load when no direct media was found. */
+  embedUrl?: string | null;
   hls?: boolean;
   /** True when a direct URL is available (no third-party iframe needed). */
   direct?: boolean;
@@ -59,7 +63,10 @@ function playTarget(stream: Stream | null): { kind: "direct" | "embed"; url: str
     return { kind: "direct", url: directUrl };
   }
 
-  return { kind: "embed", url: stream.link };
+  /* Embed fallback must use the API's player proxy (play_url), never the raw
+     stream link — the API docs are explicit that using `link` directly is the
+     usual cause of playback failures and bypasses the proxy entirely. */
+  return { kind: "embed", url: stream.embedUrl || stream.play_url || stream.link };
 }
 
 export function Player({
