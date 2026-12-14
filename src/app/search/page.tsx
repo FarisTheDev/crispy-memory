@@ -30,7 +30,9 @@ export default async function SearchPage({
       anime = [];
     }
     try {
-      const res = await searchStreams(query);
+      /* Search both scrapers (source=all): ToonStream has the richer catalog,
+         AnimeSalt covers what it misses. */
+      const res = await searchStreams(query, "all");
       if (res.ok) streams = res.data.results ?? [];
       else streamNote = res.message;
     } catch {
