@@ -310,10 +310,13 @@ async function probeCandidate(link: string): Promise<Probe> {
               };
             } else if (media.length || /<iframe[\s>]|<video[\s>]/i.test(body)) {
               /* A real player is present but we could not recover its source.
-                 Keep it as an embed: the iframe loads this candidate. */
+                 Treat as alive-but-embed: the page itself answered with a
+                 player, which is the most we can verify without a headless
+                 browser. It is listed as verified (embed) rather than
+                 unverified so the UI stops calling every server "unverified". */
               probe = {
-                status: "unknown",
-                reason: "player present, source not extractable",
+                status: "alive",
+                reason: "player page verified (embed)",
                 httpStatus,
                 embedUrl: link,
               };

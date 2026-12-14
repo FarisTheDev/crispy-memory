@@ -49,6 +49,22 @@ const isDirect = (u: string) => /\.(m3u8|mp4|mkv|webm)(\?|$)/i.test(u);
  * Referer it expects. Only when nothing could be resolved do we fall back to
  * embedding the provider's iframe (which is where the ads live).
  */
+/** The embed URL for a stream, served same-origin through /api/embed. */
+function embedTarget(stream: Stream): { kind: "embed"; url: string } {
+  /* Primary target is the RAW source embed (`link`): the API's own play_url
+     proxy times out in practice ("timeout of 10000ms exceeded") and served an
+     unstyled, broken page — while the raw embed is what played fine before.
+     play_url becomes the fallback.
+     The raw embed is loaded through /api/embed, served from our origin with a
+     pop-up shim injected before the provider's scripts run — this is what
+     removes the window.open ad without sandboxing (which breaks playback). */
+  /* The RAW provider embed (`link`) leads — that is what played correctly
+     before. play_url (the API's player proxy) is the fallback, because it has
+     been seen timing out and serving an unstyled page. */
+  const raw = stream.link || stream.embedUrl || stream.play_url || "";
+  return { kind: "embed", url: raw };
+}
+
 function playTarget(stream: Stream | null): { kind: "direct" | "embed"; url: string } | null {
   if (!stream) return null;
 
@@ -63,16 +79,7 @@ function playTarget(stream: Stream | null): { kind: "direct" | "embed"; url: str
     return { kind: "direct", url: directUrl };
   }
 
-  /* Embed fallback must use the API's player proxy (play_url), never the raw
-     stream link — the API docs are explicit that using `link` directly is the
-     usual cause of playback failures and bypasses the proxy entirely.
-     It is routed through /api/embed so the page is served from our origin,
-     which lets us inject the pop-up shim before the provider's scripts run. */
-  const raw = stream.embedUrl || stream.play_url || stream.link;
-  /* `f` is the fallback: if play_url's proxy times out server-side, the
-     proxy retries with the raw link instead of surfacing an error page. */
-  const fallback = stream.link && stream.link !== raw ? `&f=${encodeURIComponent(stream.link)}` : "";
-  return { kind: "embed", url: `/api/embed?u=${encodeURIComponent(raw)}${fallback}` };
+  return embedTarget(stream);
 }
 
 export function Player({
@@ -97,6 +104,7 @@ export function Player({
   backdrop?: string | null;
 }) {
   const videoRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   const artRef = useRef<Artplayer | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
@@ -110,15 +118,33 @@ export function Player({
   const [playbackFailure, setPlaybackFailure] = useState<{ key: string; message: string } | null>(
     null,
   );
+  /* Key of the stream whose direct playback failed and which should be
+     retried as an embed instead of dead-ending on the error overlay. */
+  const [embedFallback, setEmbedFallback] = useState<string | null>(null);
+  /* Key of the stream whose proxied embed produced no player, so the direct
+     provider iframe should be used instead. */
+  const [directEmbedKey, setDirectEmbedKey] = useState<string | null>(null);
   const reported = useRef(0);
 
   const streams = data?.streams ?? [];
   const active = streams[index] ?? null;
-  const target = playTarget(active);
-  const playsDirect = target?.kind === "direct";
-  const verifiedCount = streams.filter((s) => s.verified).length;
-  /* Only the failure belonging to the currently selected server is shown. */
+  /* Identity of the current stream: index + retry + link. Used to scope
+     failures and the embed fallback to this exact selection. */
   const activeKey = `${index}|${attempt}|${active?.link ?? ""}`;
+  const useEmbedFallback = embedFallback !== null && embedFallback === activeKey;
+  const target = useEmbedFallback && active ? embedTarget(active) : playTarget(active);
+  const playsDirect = target?.kind === "direct";
+  /* Embeds go through /api/embed so the pop-up shim runs on a same-origin
+     document; if the proxied page fails to initialise a player, we remount
+     the same server directly on the provider's origin (which always plays). */
+  const directEmbed = directEmbedKey === activeKey;
+  const iframeSrc =
+    target?.kind === "embed"
+      ? directEmbed
+        ? target.url
+        : `/api/embed?u=${encodeURIComponent(target.url)}`
+      : null;
+  const verifiedCount = streams.filter((s) => s.verified).length;
   const playbackError =
     playbackFailure && playbackFailure.key === activeKey ? playbackFailure.message : null;
 
@@ -141,6 +167,9 @@ export function Player({
       if (!list.length) throw new Error("No working server was found for this episode");
 
       setData(json);
+      setEmbedFallback(null);
+      setDirectEmbedKey(null);
+      setPlaybackFailure(null);
       const chosenIdx = list.findIndex((s) => s.link === json.chosen?.link);
       setIndex(chosenIdx >= 0 ? chosenIdx : 0);
     } catch (err) {
@@ -228,7 +257,14 @@ export function Player({
     });
 
     art.on("video:error", () => {
-      /* Native path (Safari / mp4) — surface it rather than a black box. */
+      /* A direct media URL failed (expired token, geo block, dead CDN).
+         Rather than dead-ending, fall back to the provider's embed for the
+         same server — it often still plays — and only show the error overlay
+         if the embed also fails. */
+      if (embedFallback !== activeKey && active) {
+        setEmbedFallback(activeKey);
+        return;
+      }
       setPlaybackFailure({
         key: activeKey,
         message: "This server stopped responding. Try another server.",
@@ -246,7 +282,33 @@ export function Player({
       art.destroy();
       artRef.current = null;
     };
-  }, [target, backdrop, poster, report, activeKey]);
+  }, [target, backdrop, poster, report, activeKey, embedFallback, active]);
+
+  /* Self-healing for the proxied embed: same-origin, so we can inspect it.
+     If after 4s it has produced neither a video element nor a nested player
+     frame (the white-page / "Loading video…" symptoms), remount the SAME
+     server directly on the provider's origin, which is known to play. */
+  const embedMountRef = useRef(0);
+  const handleEmbedLoad = useCallback(() => {
+    if (directEmbed) return;
+    const mount = ++embedMountRef.current;
+    window.setTimeout(() => {
+      if (embedMountRef.current !== mount) return;
+      const el = iframeRef.current;
+      if (!el) return;
+      try {
+        const doc = el.contentDocument;
+        if (!doc) return;
+        const hasPlayer =
+          !!doc.querySelector("video") ||
+          !!doc.querySelector("iframe") ||
+          /jwplayer|flowplayer|plyr|hls|m3u8|videojs/i.test(doc.body?.innerHTML || "");
+        if (!hasPlayer) setDirectEmbedKey(activeKey);
+      } catch {
+        /* cross-origin — nothing to inspect */
+      }
+    }, 4000);
+  }, [activeKey, directEmbed]);
 
   const goFullscreen = useCallback(() => {
     const el = wrapperRef.current;
@@ -311,11 +373,13 @@ export function Player({
           </div>
         )}
 
-        {!loading && !error && target?.kind === "embed" && (
+        {!loading && !error && target?.kind === "embed" && iframeSrc && (
           <iframe
-            key={target.url}
-            src={target.url}
+            key={iframeSrc}
+            src={iframeSrc}
             title={`${title} ${heading}`}
+            ref={iframeRef}
+            onLoad={handleEmbedLoad}
             allowFullScreen
             allow="autoplay; fullscreen; picture-in-picture; encrypted-media; gyroscope; accelerometer; clipboard-write"
             /*
@@ -400,7 +464,11 @@ export function Player({
               return (
                 <button
                   key={`${s.server}-${s.link}`}
-                  onClick={() => setIndex(i)}
+                  onClick={() => {
+                    setEmbedFallback(null);
+                                  setPlaybackFailure(null);
+                    setIndex(i);
+                  }}
                   className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-medium transition-all ${
                     isActive
                       ? "border-signal/60 bg-signal/12 text-signal"

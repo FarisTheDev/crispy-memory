@@ -383,14 +383,18 @@ export function orderStreams(streams: ApiStream[]): ApiStream[] {
 /**
  * Candidate playback URLs for a stream, best first.
  *
- * Order matters and is prescribed by the API docs:
- *   1. `play_url`  — the API's framable player proxy (works when the host
- *                    embed refuses direct framing, and strips some ads)
- *   2. `video_url` — a media URL the scraper managed to resolve
- *   3. `link`      — the raw source embed, last resort only
+ * Order is deliberately NOT the docs' suggestion:
+ *   1. `video_url` — a resolved media URL (playable directly, no iframe)
+ *   2. `play_url`  — the API's player proxy. The docs recommend it, but in
+ *                    practice that proxy times out ("timeout of 10000ms
+ *                    exceeded") and can return an unstyled page with ad
+ *                    links, so it is a fallback rather than the default.
+ *   3. `link`      — the raw source embed. Ad-friendly hosts may serve from
+ *                    their own origin, which keeps the provider's player
+ *                    working when the API proxy is unhealthy.
  *
- * `play_url` is a route on the API host, so it is absolute in practice, but
- * older deployments returned it relative — resolve it against the base.
+ * Probing uses this order; the client keeps the full list so it can try the
+ * next source when one fails.
  */
 export function streamCandidates(s: ApiStream, base = STREAM_API_BASE): string[] {
   const out: string[] = [];
@@ -409,9 +413,9 @@ export function streamCandidates(s: ApiStream, base = STREAM_API_BASE): string[]
     if (!out.includes(abs)) out.push(abs);
   };
 
-  push(s.play_url);
   push(s.video_url);
   push(s.link);
+  push(s.play_url);
   return out;
 }
 

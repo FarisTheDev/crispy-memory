@@ -32,12 +32,26 @@ export function isAllowedTarget(raw: string): URL | null {
 /** Runs before any provider script. Blocks the common pop-up paths. */
 const SHIM = `<script>(function(){
   try {
-    /* 1. Kill window.open in every call form. */
-    var noop = function(){ return null; };
-    window.open = noop;
-    try { Object.defineProperty(window, 'open', { value: noop, writable: false }); } catch (e) {}
+    /* NOTE: window.open must return a *mock window object*, not null.
+       Provider players call window.open(...) and then call .focus()/.close()
+       on the result, or check that it is truthy. Returning null made their
+       player throw and the iframe went blank. This satisfies the call while
+       still creating no tab. */
+    var mockWin = {
+      closed: true,
+      document: { write: function(){}, writeln: function(){}, close: function(){} },
+      location: { href: 'about:blank', replace: function(){}, assign: function(){} },
+      focus: function(){}, blur: function(){}, close: function(){},
+      postMessage: function(){}, opener: null
+    };
+    var fakeOpen = function(){ return mockWin; };
+    try {
+      Object.defineProperty(window, 'open', {
+        value: fakeOpen, writable: false, configurable: false
+      });
+    } catch (e) { window.open = fakeOpen; }
 
-    /* 2. Neutralise target=_blank links (some players open ads that way). */
+    /* Neutralise target=_blank links (some players open ads that way). */
     document.addEventListener('click', function (e) {
       var t = e.target;
       var a = t && t.closest ? t.closest('a[target="_blank"], a[target=_blank]') : null;
@@ -59,21 +73,12 @@ export function prepareHtml(html: string, sourceUrl: string): string {
     injected = base + SHIM + injected;
   }
 
-  /* Rewrite nested iframes through us too: provider players often sit one
-     frame deeper, and a pop-up there would bypass our shim. */
-  injected = injected.replace(
-    /<iframe([^>]*?)\ssrc=["']([^"']+)["']([^>]*)>/gi,
-    (match, before: string, src: string, after: string) => {
-      let abs: string;
-      try {
-        abs = new URL(src, sourceUrl).toString();
-      } catch {
-        return match;
-      }
-      if (!isAllowedTarget(abs)) return match;
-      return `<iframe${before} src="/api/embed?u=${encodeURIComponent(abs)}"${after}>`;
-    },
-  );
+  /* Nested iframes are deliberately NOT rewritten. Re-proxying them broke
+     provider players in practice (the nested frame's relative assets and
+     scripts then resolved against our origin), and the providers that matter
+     open their pop-up from the parent page, which the shim already covers.
+     The inner frame stays cross-origin, so the browser's own popup blocker
+     still applies to it. */
 
   return injected;
 }

@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
@@ -54,6 +54,14 @@ export async function destroySession() {
 
 /** Current signed-in user, or null. Sessions are validated against Neon. */
 export async function getCurrentUser(): Promise<SafeUser | null> {
+  /* /api/embed serves third-party player HTML on our origin, so provider
+     scripts run same-origin and could call our authenticated APIs with the
+     visitor's cookie attached. A browser fetch from a proxied embed always
+     carries a Referer of /api/embed — treat that as unauthenticated. */
+  const h = await headers();
+  const referer = h.get("referer") || "";
+  if (referer.includes("/api/embed")) return null;
+
   const store = await cookies();
   const token = store.get(COOKIE)?.value;
   if (!token) return null;
