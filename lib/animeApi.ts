@@ -360,7 +360,7 @@ export async function resolveSeriesUrl(
   if (seriesCache.has(key)) return seriesCache.get(key) ?? null;
 
   const ask = async (query: string): Promise<string | null> => {
-    const res = await searchStreams(query, source);
+    const res = await searchStreams(query, (source as SearchSource) || "toonstream");
     if (!res.ok || !res.data.results?.length) return null;
 
     const v = query.trim().toLowerCase();
