@@ -131,11 +131,11 @@ check(
 /* providerForUrl — routes a source URL to the scraper that owns it     */
 /* ------------------------------------------------------------------ */
 
-check("tooniboy -> toonstream", providerForUrl("https://tooniboy.xyz/episode/x-1x1/"), "toonstream");
+check("watchanimeworld -> provider", providerForUrl("https://watchanimeworld.one/episode/x-1x1/"), "watchanimeworld");
 check("animesalt -> animesalt", providerForUrl("https://animesalt.cx/anime/x/"), "animesalt");
 check("animesalt subdomain -> animesalt", providerForUrl("https://www.animesalt.cx/episode/y/"), "animesalt");
 check("unknown host -> undefined", providerForUrl("https://example.com/series/z/"), undefined);
-check("case insensitive", providerForUrl("https://TOONIBOY.XYZ/series/a/"), "toonstream");
+check("case insensitive", providerForUrl("https://WATCHANIMEWORLD.ONE/series/a/"), "watchanimeworld");
 check("empty -> undefined", providerForUrl(""), undefined);
 
 if (failures.length) {
