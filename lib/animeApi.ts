@@ -34,7 +34,7 @@ export const STREAM_API_BASES = Array.from(
   new Set([STREAM_API_BASE, `${STREAM_API_BASE}/api`]),
 );
 
-export type Provider = "animesalt" | "toonstream";
+export type Provider = "animesalt" | "toonstream" | "watchanimeworld" | "animeheaven" | "desidub" | "megaplay";
 
 /** Which scraper a source page URL belongs to. */
 export function providerForUrl(url: string): Provider | undefined {
