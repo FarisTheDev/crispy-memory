@@ -40,6 +40,7 @@ export type Provider = "animesalt" | "toonstream";
 export function providerForUrl(url: string): Provider | undefined {
   const u = (url || "").toLowerCase();
   if (u.includes("animesalt.")) return "animesalt";
+  if (u.includes("anivault")) return "watchanimeworld";
   if (u.includes("tooniboy.") || u.includes("toonstream.")) return "toonstream";
   return undefined;
 }
@@ -402,8 +403,17 @@ export async function getEpisodes(
   seriesUrl: string,
   season: number | string,
 ): Promise<StreamApiResult<ApiEpisodesPayload>> {
-  /* Route to the scraper that owns this URL (tooniboy -> toonstream,
-     animesalt.cx -> animesalt), so we do not probe the wrong route first. */
+  /* AniVault remap: if input is an ID (numeric/series slug) or anivault URL,
+     use /api/episodes with anilistId instead of old URL-based query. */
+  const anivaultMatch = seriesUrl.match(/\/anime\/(\d+)/) || seriesUrl.match(/^(\d+)$/) || null;
+  if (anivaultMatch || seriesUrl.includes("anivault")) {
+    const id = anivaultMatch ? anivaultMatch[1] : seriesUrl.replace(/\D/g, "").slice(0, 8) || "20";
+    return streamFetch<ApiEpisodesPayload>(
+      "episodes",
+      { anilistId: id, season: String(season), source: "anikoto" },
+      undefined,
+    );
+  }
   return streamFetch<ApiEpisodesPayload>(
     "episodes",
     { url: seriesUrl, season: String(season) },
