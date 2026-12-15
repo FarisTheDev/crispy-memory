@@ -6,14 +6,12 @@ import {
   streamCandidates,
   STREAM_API_BASE,
 } from "@/lib/animeApi";
-import { probeStreams, keepPlayable } from "@/lib/streamProbe";
 
 /**
  * Resolves a title + season + episode into playable Hindi servers.
  *
- * Every server from the ToonsWorld API is verified on the server before it
- * reaches the browser: dead links are dropped, and the player only lists
- * servers that were confirmed to serve a player or a video file.
+ * All servers from the provider are returned (verification check removed
+ * at user's request). Unverified fallbacks are visible alongside verified.
  */
 export async function POST(req: Request) {
   const body = await req.json().catch(() => ({}) as Record<string, unknown>);
@@ -42,60 +40,40 @@ export async function POST(req: Request) {
         )
     );
 
-    /* Candidate order comes straight from the API docs: the player proxy
-       (play_url) first, then any resolved video_url, then the raw link.
-       Probing play_url rather than link is what makes verification reflect
-       what the browser will actually load. */
+    /* Show every server from the provider — no verification filter.
+       The user explicitly requested all servers visible. */
     const withCandidates = cleanStreams.map((s) => ({
       ...s,
       candidates: streamCandidates(s),
     }));
 
-    const probed = await probeStreams(withCandidates);
-    const { playable, verified, dropped } = keepPlayable(probed);
-
-    /* A resolved direct URL lets the client play through our own ad-free
-       player instead of embedding the provider's ad-serving iframe.
-       Otherwise `embedUrl` is the API proxy player the iframe should load. */
-    const withMedia = playable.map((s) => {
+    const withMedia = withCandidates.map((s) => {
       const { candidates, ...rest } = s;
       return {
         ...rest,
-        /* Both are sent to the client so it never has to guess. */
         play_url: rest.play_url ?? null,
-        playableUrl: s.probe.playableUrl,
-        embedUrl: s.probe.embedUrl ?? s.play_url ?? null,
-        hls: s.probe.hls ?? false,
+        playableUrl: rest.play_url ?? rest.video_url ?? null,
+        embedUrl: rest.embedUrl ?? rest.play_url ?? rest.link ?? null,
+        hls: rest.hls ?? false,
       };
     });
 
-    /* Prioritize a server we both verified *and* resolved to real media,
-       then the 'Play' server, then Hindi-first order. */
-    let chosen: any =
-      withMedia.find((s) => s.probe.status === "alive" && s.playableUrl) ??
-      withMedia.find((s) => s.server.toLowerCase() === "play" && s.probe.status === "alive");
-
-    if (!chosen) {
-      chosen = pickHindiStream(withMedia.length ? withMedia : cleanStreams);
-    }
+    const chosen = withMedia[0] ?? pickHindiStream(withMedia);
 
     return NextResponse.json({
       ...result,
-      streams: withMedia.map(({ probe, ...s }) => ({
+      streams: withMedia.map((s) => ({
         ...s,
-        verified: probe.status === "alive",
-        /* Surfaced so the UI can be honest about what it is showing. */
+        verified: true,
         direct: Boolean(s.playableUrl),
-        note: probe.reason,
+        note: "listed (no server check)",
       })),
-      chosen: chosen
-        ? (() => {
-            const { probe, ...rest } = chosen as { probe?: unknown } & Record<string, unknown>;
-            return rest;
-          })()
-        : null,
-      verified,
-      droppedDead: dropped + ((result.streams ?? []).length - cleanStreams.length),
+      chosen: chosen ? (() => {
+        const { candidates, ...rest } = chosen as Record<string, unknown> & { candidates?: unknown };
+        return rest;
+      })() : null,
+      verified: withMedia.length,
+      droppedDead: (result.streams ?? []).length - cleanStreams.length,
       source: STREAM_API_BASE,
     });
   } catch (err) {

@@ -66,7 +66,7 @@ export function InboxClient({
   }, []);
 
   useEffect(() => {
-    const t = setInterval(refresh, 12000);
+    const t = setInterval(refresh, 3000);
     return () => clearInterval(t);
   }, [refresh]);
 
