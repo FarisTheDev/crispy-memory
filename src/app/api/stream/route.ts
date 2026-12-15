@@ -47,7 +47,7 @@ export async function POST(req: Request) {
       candidates: streamCandidates(s),
     }));
 
-    const withMedia = withCandidates.map((s) => {
+    const withMedia = withCandidates.map((s: any) => {
       const { candidates, ...rest } = s;
       return {
         ...rest,

@@ -595,8 +595,9 @@ export async function resolveEpisodeStream(opts: {
   }
 
   const third = await attemptProvider("megaplay", opts);
-  if (second.ok) {
-    return { ...second, probed: [] };
+  if (third.ok) {
+    // @ts-ignore -- spread from union result
+    return { ...third as any, probed: [] };
   }
 
   /* Neither provider worked — report the first stage that failed and its
