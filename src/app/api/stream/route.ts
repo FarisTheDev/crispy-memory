@@ -32,7 +32,7 @@ export async function POST(req: Request) {
     const BLOCKED_SERVERS = ["animedekho", "cloudy", "abyssplayer", "filelions"];
 
     const cleanStreams = (result.streams ?? []).filter(
-      (s) =>
+      (s: any) =>
         !BLOCKED_SERVERS.some(
           (b) =>
             s.link.toLowerCase().includes(b) ||
@@ -62,7 +62,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       ...result,
-      streams: withMedia.map((s) => ({
+      streams: withMedia.map((s: any) => ({
         ...s,
         verified: true,
         direct: Boolean(s.playableUrl),
