@@ -16,7 +16,7 @@ function check(name: string, actual: unknown, expected: unknown) {
   else failures.push(`✗ ${name}\n    expected: ${e}\n    actual:   ${a}`);
 }
 
-const BASE = "https://apianime-nine.vercel.app";
+const BASE = "https://renime-api.vercel.app";
 
 const full: ApiStream = {
   language: "Multi Audio",
@@ -24,7 +24,7 @@ const full: ApiStream = {
   link: "https://player.example/e/abc.html",
   type: "embed",
   video_url: "https://cdn.example/stream.m3u8",
-  play_url: "https://apianime-nine.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
+  play_url: "https://renime-api.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
 };
 
 /* video_url first: a resolved media URL beats the API proxy, which in
@@ -44,7 +44,7 @@ const docsExample: ApiStream = {
   is_bypassed: false,
   type: "embed",
   video_url: null,
-  play_url: "https://apianime-nine.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
+  play_url: "https://renime-api.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
 };
 check("null video_url is skipped, link then play_url", streamCandidates(docsExample, BASE), [
   "https://player.example/e/abc.html",

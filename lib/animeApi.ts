@@ -2,7 +2,7 @@
  * ToonsWorld streaming client.
  *
  * EVERY stream in ToonsWorld comes from the owner's own API:
- *   https://anivault-api-uddq1.vercel.app   (set via NEXT_PUBLIC_STREAM_API_URL)
+ *   https://renime-api.vercel.app   (set via NEXT_PUBLIC_STREAM_API_URL)
  * The deprecated aniworldtoons.vercel.app host is intentionally absent from
  * this file and must never be reintroduced.
  *
@@ -22,7 +22,7 @@
  */
 
 export const STREAM_API_BASE = (
-  process.env.NEXT_PUBLIC_STREAM_API_URL || "https://anivault-api-uddq1.vercel.app"
+  process.env.NEXT_PUBLIC_STREAM_API_URL || "https://renime-api.vercel.app"
 ).replace(/\/+$/, "");
 
 /**

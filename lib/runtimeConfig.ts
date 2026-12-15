@@ -93,6 +93,6 @@ export function cloudinaryConfig() {
 
 export function streamApiBase(): string {
   return (
-    config("NEXT_PUBLIC_STREAM_API_URL") || "https://apianime-nine.vercel.app/"
+    config("NEXT_PUBLIC_STREAM_API_URL") || "https://renime-api.vercel.app/"
   ).replace(/\/+$/, "");
 }
