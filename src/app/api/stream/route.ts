@@ -53,8 +53,8 @@ export async function POST(req: Request) {
         ...rest,
         play_url: rest.play_url ?? null,
         playableUrl: rest.play_url ?? rest.video_url ?? null,
-        embedUrl: rest.embedUrl ?? rest.play_url ?? rest.link ?? null,
-        hls: rest.hls ?? false,
+        embedUrl: rest.play_url ?? rest.link ?? null,
+        hls: false,
       };
     });
 
