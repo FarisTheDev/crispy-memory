@@ -581,7 +581,7 @@ export async function resolveEpisodeStream(opts: {
   season: number;
   episode: number;
 }) {
-  const first = await attemptProvider("toonstream", opts);
+  const first = await attemptProvider("watchanimeworld", opts);
   if (first.ok) {
     return {
       ...first,
@@ -589,7 +589,12 @@ export async function resolveEpisodeStream(opts: {
     };
   }
 
-  const second = await attemptProvider("animesalt", opts);
+  const second = await attemptProvider("desidub", opts);
+  if (second.ok) {
+    return { ...second, probed: [] };
+  }
+
+  const third = await attemptProvider("megaplay", opts);
   if (second.ok) {
     return { ...second, probed: [] };
   }
