@@ -353,7 +353,7 @@ export function titleVariants(title: string): string[] {
  */
 export async function resolveSeriesUrl(
   title: string,
-  source: Provider | undefined = "toonstream",
+  source: SearchSource = "toonstream",
 ): Promise<string | null> {
   const key = `${source}:${title.trim().toLowerCase()}`;
   if (!title.trim()) return null;
