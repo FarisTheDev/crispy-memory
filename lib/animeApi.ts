@@ -2,7 +2,7 @@
  * ToonsWorld streaming client.
  *
  * EVERY stream in ToonsWorld comes from the owner's own API:
- *   https://renime-9qt7yjgqm-erenyeager00712-2580.vercel.app   (set via NEXT_PUBLIC_STREAM_API_URL)
+ *   https://anivault-api-uddq1.vercel.app   (set via NEXT_PUBLIC_STREAM_API_URL)
  * The deprecated aniworldtoons.vercel.app host is intentionally absent from
  * this file and must never be reintroduced.
  *
@@ -22,7 +22,7 @@
  */
 
 export const STREAM_API_BASE = (
-  process.env.NEXT_PUBLIC_STREAM_API_URL || "https://renime-9qt7yjgqm-erenyeager00712-2580.vercel.app"
+  process.env.NEXT_PUBLIC_STREAM_API_URL || "https://anivault-api-uddq1.vercel.app"
 ).replace(/\/+$/, "");
 
 /**
@@ -313,7 +313,8 @@ export async function searchStreams(
   /* `toonstream` is the API default; sending it explicitly is harmless and
      keeps the cache key honest. `source=all` is only used where asked for. */
   const params: Record<string, string> = { q };
-  if (source !== "toonstream") params.source = source;
+  const providerMap: Record<string, string> = { animesalt: "animesalt", all: "watchanimeworld" };
+  params.provider = providerMap[source] || (source === "toonstream" ? "watchanimeworld" : source);
 
   const res = await streamFetch<ApiSearchPayload>("search", params);
   if (res.ok) {
