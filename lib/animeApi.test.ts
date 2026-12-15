@@ -16,7 +16,7 @@ function check(name: string, actual: unknown, expected: unknown) {
   else failures.push(`✗ ${name}\n    expected: ${e}\n    actual:   ${a}`);
 }
 
-const BASE = "https://apianime-nine.vercel.app";
+const BASE = "https://renime-api.vercel.app";
 
 const full: ApiStream = {
   language: "Multi Audio",
@@ -24,7 +24,7 @@ const full: ApiStream = {
   link: "https://player.example/e/abc.html",
   type: "embed",
   video_url: "https://cdn.example/stream.m3u8",
-  play_url: "https://apianime-nine.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
+  play_url: "https://renime-api.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
 };
 
 /* video_url first: a resolved media URL beats the API proxy, which in
@@ -44,7 +44,7 @@ const docsExample: ApiStream = {
   is_bypassed: false,
   type: "embed",
   video_url: null,
-  play_url: "https://apianime-nine.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
+  play_url: "https://renime-api.vercel.app/toonstream/play?url=https%3A%2F%2Fplayer.example%2Fe%2Fabc.html",
 };
 check("null video_url is skipped, link then play_url", streamCandidates(docsExample, BASE), [
   "https://player.example/e/abc.html",
@@ -131,11 +131,11 @@ check(
 /* providerForUrl — routes a source URL to the scraper that owns it     */
 /* ------------------------------------------------------------------ */
 
-check("tooniboy -> toonstream", providerForUrl("https://tooniboy.xyz/episode/x-1x1/"), "toonstream");
+check("watchanimeworld -> provider", providerForUrl("https://watchanimeworld.one/episode/x-1x1/"), "watchanimeworld");
 check("animesalt -> animesalt", providerForUrl("https://animesalt.cx/anime/x/"), "animesalt");
 check("animesalt subdomain -> animesalt", providerForUrl("https://www.animesalt.cx/episode/y/"), "animesalt");
 check("unknown host -> undefined", providerForUrl("https://example.com/series/z/"), undefined);
-check("case insensitive", providerForUrl("https://TOONIBOY.XYZ/series/a/"), "toonstream");
+check("case insensitive", providerForUrl("https://WATCHANIMEWORLD.ONE/series/a/"), "watchanimeworld");
 check("empty -> undefined", providerForUrl(""), undefined);
 
 if (failures.length) {
