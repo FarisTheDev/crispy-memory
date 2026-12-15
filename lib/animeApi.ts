@@ -2,7 +2,7 @@
  * ToonsWorld streaming client.
  *
  * EVERY stream in ToonsWorld comes from the owner's own API:
- *   https://apianime-nine.vercel.app/   (set via NEXT_PUBLIC_STREAM_API_URL)
+ *   https://renime-9qt7yjgqm-erenyeager00712-2580.vercel.app   (set via NEXT_PUBLIC_STREAM_API_URL)
  * The deprecated aniworldtoons.vercel.app host is intentionally absent from
  * this file and must never be reintroduced.
  *
@@ -22,7 +22,7 @@
  */
 
 export const STREAM_API_BASE = (
-  process.env.NEXT_PUBLIC_STREAM_API_URL || "https://apianime-nine.vercel.app/"
+  process.env.NEXT_PUBLIC_STREAM_API_URL || "https://renime-9qt7yjgqm-erenyeager00712-2580.vercel.app"
 ).replace(/\/+$/, "");
 
 /**
@@ -64,7 +64,7 @@ export function providerForUrl(url: string): Provider | undefined {
  * AnimeSalt is the alternative and fallback.
  */
 const ROUTES = {
-  search: ["/search", "/toonstream/search", "/animesalt/search"],
+  search: ["/api/search", "/search", "/toonstream/search", "/animesalt/search"],
   episodes: ["/toonstream/episodes", "/animesalt/episodes"],
   streams: ["/toonstream/streams", "/animesalt/streams"],
   thumbnail: ["/tmdb/episode-thumbnail"],
