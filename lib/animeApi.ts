@@ -2,7 +2,7 @@
  * ToonsWorld streaming client.
  *
  * EVERY stream in ToonsWorld comes from the owner's own API:
- *   https://anivault-api-uddq1.vercel.app   (set via NEXT_PUBLIC_STREAM_API_URL)
+ *   https://apianime-nine.vercel.app   (set via NEXT_PUBLIC_STREAM_API_URL)
  * The deprecated aniworldtoons.vercel.app host is intentionally absent from
  * this file and must never be reintroduced.
  *
@@ -22,7 +22,7 @@
  */
 
 export const STREAM_API_BASE = (
-  process.env.NEXT_PUBLIC_STREAM_API_URL || "https://anivault-api-uddq1.vercel.app"
+  process.env.NEXT_PUBLIC_STREAM_API_URL || "https://apianime-nine.vercel.app"
 ).replace(/\/+$/, "");
 
 /**
@@ -313,11 +313,11 @@ export async function searchStreams(
 
   /* `toonstream` is the API default; sending it explicitly is harmless and
      keeps the cache key honest. `source=all` is only used where asked for. */
-  const params: Record<string, string> = { q };
-  const providerMap: Record<string, string> = { animesalt: "animesalt", all: "watchanimeworld" };
-  params.provider = providerMap[source] || (source === "toonstream" ? "watchanimeworld" : source);
+  const params: Record<string, string> = { q, source };
 
-  const res = await streamFetch<ApiSearchPayload>("search", params);
+  const res = await streamFetch<ApiSearchPayload>("search", params, {
+    provider: source === "all" ? undefined : source,
+  });
   if (res.ok) {
     searchCache.set(key, res.data);
     if (searchCache.size > 80) searchCache.delete(searchCache.keys().next().value!);
@@ -581,7 +581,7 @@ export async function resolveEpisodeStream(opts: {
   season: number;
   episode: number;
 }) {
-  const first = await attemptProvider("watchanimeworld", opts);
+  const first = await attemptProvider("toonstream", opts);
   if (first.ok) {
     return {
       ...first,
@@ -589,15 +589,9 @@ export async function resolveEpisodeStream(opts: {
     };
   }
 
-  const second = await attemptProvider("desidub", opts);
+  const second = await attemptProvider("animesalt", opts);
   if (second.ok) {
     return { ...second, probed: [] };
-  }
-
-  const third = await attemptProvider("megaplay", opts);
-  if (third.ok) {
-    // @ts-ignore -- spread from union result
-    return { ...third as any, probed: [] };
   }
 
   /* Neither provider worked — report the first stage that failed and its
