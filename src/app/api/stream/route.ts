@@ -5,6 +5,7 @@ import {
   pickHindiStream,
   streamCandidates,
   STREAM_API_BASE,
+  type ApiStream,
 } from "@/lib/animeApi";
 
 /**
@@ -42,7 +43,7 @@ export async function POST(req: Request) {
 
     /* Show every server from the provider — no verification filter.
        The user explicitly requested all servers visible. */
-    const withCandidates = cleanStreams.map((s) => ({
+    const withCandidates = cleanStreams.map((s: ApiStream) => ({
       ...s,
       candidates: streamCandidates(s),
     }));
