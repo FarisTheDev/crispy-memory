@@ -243,6 +243,35 @@ export function titleVariants(title: string): string[] {
   ).slice(0, 3);
 }
 
+/** URL slug for a title: "Naruto Shippūden" → "naruto-shippuden". */
+export function slugifyTitle(title: string): string | null {
+  const slug = normalizeTitle(title).replace(/ /g, "-");
+  return slug.length >= 2 ? slug : null;
+}
+
+/**
+ * Ordered, deduped slug prefixes to probe for a title: the canonical
+ * series id first (when search found one), then slugified title variants.
+ * Needed because some shows' episode permalinks don't derive from their
+ * series slug — e.g. series `naruto-shippuden-hindi-dub` hosts
+ * `naruto-shippuden-1x1` episodes — and because a broken search response
+ * can leave us with only the human title to guess from.
+ */
+export function slugPrefixes(title: string, seriesId?: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: string | null | undefined) => {
+    if (!value) return;
+    const slug = value.trim().toLowerCase();
+    if (slug.length < 2 || seen.has(slug)) return;
+    seen.add(slug);
+    out.push(slug);
+  };
+  add(seriesId);
+  for (const variant of titleVariants(title)) add(slugifyTitle(variant));
+  return out.slice(0, 3);
+}
+
 /** 0..1 relevance of a candidate title against the query. 1 = identical,
  *  ≥0.95 = the candidate contains the whole query, otherwise the share of
  *  significant query tokens present in the candidate. A candidate that is
@@ -304,6 +333,79 @@ export function pickBestMatch<T extends { title: string; type?: string }>(
   }
 
   return bestItem;
+}
+
+/** Significant single tokens of a title in reading order (max 2) — the
+ *  fallback queries used when the provider's search answers a full query
+ *  with nothing usable. */
+function searchTokens(title: string): string[] {
+  return normalizeTitle(title)
+    .split(" ")
+    .filter((t) => t.length >= 3 && !STOPWORDS.has(t))
+    .slice(0, 2);
+}
+
+/**
+ * Re-search with single tokens when the full-query search found nothing.
+ * Candidates are always scored against the ORIGINAL title, so searching
+ * "naruto" for "Naruto Shippuden" still picks Naruto Shippūden over the
+ * base series. Returns null when no token search yields a close-enough
+ * hit; a transport failure on a token attempt stops quietly (the full
+ * query already got an answer, so the API is reachable).
+ */
+async function tokenSearchMatch(
+  title: string,
+  want: "series" | "movie",
+): Promise<{ id: string; title: string } | null> {
+  for (const token of searchTokens(title)) {
+    const res = await searchToon(token);
+    if (!res.ok) break;
+    const best = pickBestMatch(res.data.results, title, want);
+    if (best) return { id: best.id, title: best.title };
+  }
+  return null;
+}
+
+/**
+ * Search for the UI. The provider's search sometimes answers multi-word
+ * queries with unrelated results, so filter to genuinely relevant hits
+ * first and, when nothing survives, retry with single tokens (still
+ * scored against the original query).
+ */
+export async function searchToonSmart(
+  query: string,
+  opts: { page?: number; type?: "series" | "movies" } = {},
+): Promise<ToonResult<ToonSearchPayload>> {
+  const full = await searchToon(query, opts);
+  if (!full.ok) return full;
+
+  const relevant = full.data.results.filter(
+    (item) => matchScore(query, item.title) > 0.5,
+  );
+  if (relevant.length) {
+    return {
+      ...full,
+      data: { ...full.data, results: relevant, total: relevant.length },
+    };
+  }
+
+  const seen = new Set<string>();
+  const merged: ToonSearchItem[] = [];
+  for (const token of searchTokens(query)) {
+    const res = await searchToon(token, opts);
+    if (!res.ok) break;
+    for (const item of res.data.results) {
+      if (seen.has(item.id) || matchScore(query, item.title) <= 0.5) continue;
+      seen.add(item.id);
+      merged.push(item);
+    }
+    if (merged.length) break;
+  }
+  return {
+    ok: true,
+    data: { ...full.data, results: merged, total: merged.length },
+    path: full.path,
+  };
 }
 
 const slugCache = new Map<string, { id: string; title: string } | null>();
@@ -634,14 +736,153 @@ function probe(path: string, status: number) {
   return [{ url: `${TOON_API_BASE}${path}`, status }];
 }
 
+interface MoviePagePayload {
+  movieUrl?: string;
+  movieDetails?: { language?: string };
+  videoOptions?: { iframes?: RawIframe[] };
+}
+
+interface EpisodePagePayload {
+  episodeUrl?: string;
+  episodeSlug?: string;
+  episodes?: { url?: string; image?: string; episodeNumber?: string; title?: string }[];
+  servers?: RawEpisodeServer[];
+  languages?: string[];
+  seasons?: { seasonNumber?: number; name?: string }[];
+  image?: string | null;
+  description?: string;
+  duration?: string;
+}
+
+function episodeHasContent(data: EpisodePagePayload): boolean {
+  return (
+    (Array.isArray(data.servers) && data.servers.length > 0) ||
+    (Array.isArray(data.episodes) && data.episodes.length > 0) ||
+    Boolean(data.image) ||
+    Boolean(data.description) ||
+    Boolean(data.duration)
+  );
+}
+
+type EpisodePageHit = {
+  ok: true;
+  data: EpisodePagePayload;
+  /** Slug prefix the episode page actually lives under. */
+  prefix: string;
+  slug: string;
+  match: { id: string; title: string } | null;
+  path: string;
+};
+
+type EpisodePageMiss = {
+  ok: false;
+  stage: "search" | "episode";
+  message: string;
+  path?: string;
+  probed?: { url: string; status: number }[];
+};
+
+/**
+ * Find the provider's page for title×season×episode with a ladder that
+ * survives the search endpoint's weak spots:
+ *   1. search the title (existing matcher, with its variants),
+ *   2. probe /episode/{prefix}-{s}x{e} for every slug prefix the title
+ *      suggests — the series id and slugified title variants, because some
+ *      shows' episode permalinks don't derive from their series slug
+ *      (naruto-shippuden-hindi-dub series → naruto-shippuden-1x1 episode),
+ *   3. when search answered with nothing usable, re-search single tokens
+ *      (scored against the original title) and probe those prefixes too.
+ * Transport failures surface verbatim instead of becoming a fake miss.
+ */
+async function findEpisodePage(
+  title: string,
+  season: number,
+  episode: number,
+): Promise<EpisodePageHit | EpisodePageMiss> {
+  const missMessage = `Episode ${season}×${episode} isn’t on ToonStream yet.`;
+  const slugRes = await resolveSeriesSlug(title, "series");
+  if (!slugRes.ok) {
+    return { ok: false, stage: "search", message: slugRes.message, probed: [] };
+  }
+  let match = slugRes.match;
+  let lastPath: string | undefined;
+
+  const probePrefixes = async (
+    prefixes: string[],
+  ): Promise<EpisodePageHit | EpisodePageMiss | null> => {
+    const tried = new Set<string>();
+    for (const prefix of prefixes) {
+      const slug = episodeSlug(prefix, season, episode);
+      if (tried.has(slug)) continue;
+      tried.add(slug);
+      const res = await toonFetch<EpisodePagePayload>(
+        `/episode/${encodeURIComponent(slug)}`,
+      );
+      lastPath = res.path;
+      if (res.ok) {
+        /* An empty shell is as good as a miss — keep probing. */
+        if (episodeHasContent(res.data)) {
+          return {
+            ok: true,
+            data: res.data,
+            prefix,
+            slug,
+            match,
+            path: res.path,
+          };
+        }
+        continue;
+      }
+      if (res.status === 404 || res.status === 400) continue;
+      return {
+        ok: false,
+        stage: "episode",
+        message: res.message,
+        path: res.path,
+        probed: probe(res.path, res.status),
+      };
+    }
+    return null;
+  };
+
+  let hit: EpisodePageHit | EpisodePageMiss | null =
+    await probePrefixes(slugPrefixes(title, match?.id));
+  if (hit) return hit;
+
+  if (!match) {
+    /* Search answered but nothing was close enough (it sometimes returns
+       unrelated results) — retry with single tokens before giving up. */
+    const tokenMatch = await tokenSearchMatch(title, "series");
+    if (tokenMatch) {
+      match = tokenMatch;
+      hit = await probePrefixes(slugPrefixes(title, match.id));
+      if (hit) return hit;
+    }
+    return {
+      ok: false,
+      stage: "search",
+      message: `No ToonStream match for “${title}”.`,
+      probed: [],
+    };
+  }
+
+  return {
+    ok: false,
+    stage: "episode",
+    message: missMessage,
+    path: lastPath,
+  };
+}
+
 /**
  * Title + season + episode → playable ToonStream servers.
  *
- * TV:     search → series slug → /episode/{slug}-{s}x{e} → the page's
- *         servers[] (brand-named embed list; the default server leads).
- *         When a page carries no servers, fall back to the API's
- *         /api/embed resolver picking the default player.
- * Movie:  search → movie slug → /movies/{path} → the full iframe list.
+ * TV:     findEpisodePage's ladder (search → slug-prefix probes → token
+ *         re-search) → the page's servers[] (brand-named embed list; the
+ *         default server leads). When a page carries no servers, fall back
+ *         to the API's /api/embed resolver picking the default player.
+ * Movie:  search → movie slug (slugified title probes + token re-search
+ *         when search finds nothing) → /movies/{path} → the iframe list.
  */
 export async function resolveEpisodeStream(options: {
   title: string;
@@ -658,50 +899,83 @@ export async function resolveEpisodeStream(options: {
     /* Transport failure — surface the API's own error, not a fake miss. */
     return { ok: false, stage: "search", message: slugRes.message, probed: [] };
   }
-  const match = slugRes.match;
-  if (!match) {
-    return {
-      ok: false,
-      stage: "search",
-      message: `No ToonStream match for “${title}”.`,
-      probed: [],
-    };
-  }
 
   if (mediaType === "movie") {
-    const res = await toonFetch<{
-      movieUrl?: string;
-      movieDetails?: { language?: string };
-      videoOptions?: { iframes?: RawIframe[] };
-    }>(`/movies/${encodeURIComponent(match.id)}`);
-    if (!res.ok) {
-      const miss = res.status === 404 || res.status === 400;
+    let match = slugRes.match;
+    let preload: { path: string; data: MoviePagePayload } | null = null;
+    if (!match) {
+      /* Search answered with nothing usable — probe /movies/{slug} with
+         slugified title variants directly (the route slug is the title). */
+      for (const prefix of slugPrefixes(title)) {
+        const res = await toonFetch<MoviePagePayload>(
+          `/movies/${encodeURIComponent(prefix)}`,
+        );
+        if (res.ok) {
+          preload = { path: res.path, data: res.data };
+          match = { id: prefix, title };
+          break;
+        }
+        if (!(res.status === 404 || res.status === 400)) {
+          return {
+            ok: false,
+            stage: "movies",
+            message: res.message,
+            path: res.path,
+            probed: probe(res.path, res.status),
+          };
+        }
+      }
+    }
+    if (!match) match = await tokenSearchMatch(title, "movie");
+    if (!match) {
       return {
         ok: false,
-        stage: "movies",
-        message: miss
-          ? `ToonStream has no movie page for “${match.title}”.`
-          : res.message,
-        path: res.path,
-        probed: probe(res.path, res.status),
+        stage: "search",
+        message: `No ToonStream match for “${title}”.`,
+        probed: [],
       };
     }
 
+    let resPath: string;
+    let resData: MoviePagePayload;
+    if (preload) {
+      resPath = preload.path;
+      resData = preload.data;
+    } else {
+      const fetched = await toonFetch<MoviePagePayload>(
+        `/movies/${encodeURIComponent(match.id)}`,
+      );
+      if (!fetched.ok) {
+        const miss = fetched.status === 404 || fetched.status === 400;
+        return {
+          ok: false,
+          stage: "movies",
+          message: miss
+            ? `ToonStream has no movie page for “${match.title}”.`
+            : fetched.message,
+          path: fetched.path,
+          probed: probe(fetched.path, fetched.status),
+        };
+      }
+      resPath = fetched.path;
+      resData = fetched.data;
+    }
+
     let streams = movieStreamsFromIframes(
-      res.data.videoOptions?.iframes ?? [],
-      res.data.movieDetails?.language || "Multi",
+      resData.videoOptions?.iframes ?? [],
+      resData.movieDetails?.language || "Multi",
     );
     if (!streams.length) {
       /* No iframe list scraped — fall back to the page's default player. */
-      const pageUrl = absoluteUrl(res.data.movieUrl, `/movies/${match.id}/`);
-      streams = [await buildAutoStream(pageUrl, res.data.movieDetails?.language || "Multi", "ToonStream")];
+      const pageUrl = absoluteUrl(resData.movieUrl, `/movies/${match.id}/`);
+      streams = [await buildAutoStream(pageUrl, resData.movieDetails?.language || "Multi", "ToonStream")];
     }
     if (!streams.length) {
       return {
         ok: false,
         stage: "streams",
         message: "No working server was found for this movie.",
-        path: res.path,
+        path: resPath,
       };
     }
     return {
@@ -712,43 +986,23 @@ export async function resolveEpisodeStream(options: {
       seriesTitle: match.title,
       streams,
       chosen: streams[0],
-      path: res.path,
+      path: resPath,
     };
   }
 
-  const slug = episodeSlug(match.id, options.season, options.episode);
-  const res = await toonFetch<{
-    episodeUrl?: string;
-    episodes?: { url?: string; image?: string; episodeNumber?: string; title?: string }[];
-    servers?: RawEpisodeServer[];
-    languages?: string[];
-    image?: string | null;
-    description?: string;
-    duration?: string;
-  }>(`/episode/${encodeURIComponent(slug)}`);
-
-  const missMessage = `Episode ${options.season}×${options.episode} isn’t on ToonStream yet.`;
-  if (!res.ok) {
-    const miss = res.status === 404 || res.status === 400;
+  const hit = await findEpisodePage(title, options.season, options.episode);
+  if (!hit.ok) {
     return {
       ok: false,
-      stage: "episode",
-      message: miss ? missMessage : res.message,
-      path: res.path,
-      probed: probe(res.path, res.status),
+      stage: hit.stage,
+      message: hit.message,
+      path: hit.path,
+      probed: hit.probed,
     };
   }
-  const data = res.data;
+  const data = hit.data;
+  const slug = hit.slug;
   const servers = Array.isArray(data.servers) ? data.servers : [];
-  const hasContent =
-    servers.length > 0 ||
-    (Array.isArray(data.episodes) && data.episodes.length > 0) ||
-    Boolean(data.image) ||
-    Boolean(data.description) ||
-    Boolean(data.duration);
-  if (!hasContent) {
-    return { ok: false, stage: "episode", message: missMessage, path: res.path };
-  }
 
   const language =
     Array.isArray(data.languages) && data.languages.length
@@ -769,7 +1023,7 @@ export async function resolveEpisodeStream(options: {
       ok: false,
       stage: "streams",
       message: "No working server was found for this episode.",
-      path: res.path,
+      path: hit.path,
     };
   }
 
@@ -777,11 +1031,13 @@ export async function resolveEpisodeStream(options: {
     ok: true,
     stage: "ok",
     provider: "toonstream",
-    seriesSlug: match.id,
-    seriesTitle: match.title,
+    /* Where the episode page actually lives — may differ from the series
+       slug search returned (naruto-shippuden-hindi-dub → naruto-shippuden). */
+    seriesSlug: hit.prefix,
+    seriesTitle: hit.match?.title || title,
     streams,
     chosen: streams[0],
-    path: res.path,
+    path: hit.path,
   };
 }
 
@@ -818,41 +1074,21 @@ function looksLikeIndexTitle(title: string): boolean {
 }
 
 /**
- * Season grid from the same source as playback: `/episode/{slug}-{s}x1`
- * carries that season's episodes (numbers, titles, stills) plus the season
- * list; `/series/{slug}` is the fallback when the episode page omits
- * seasons. Returns null when the title cannot be resolved — callers fall
- * through to a synthesised grid.
+ * Season grid from the same source as playback: the episode page that
+ * findEpisodePage resolves carries that season's episodes (numbers,
+ * titles, stills) plus the season list; `/series/{slug}` is the fallback
+ * when the episode page omits seasons. Returns null when the title cannot
+ * be resolved — callers fall through to a synthesised grid.
  */
 export async function getToonSeasonGrid(
   title: string,
   season: number,
 ): Promise<{ seasons: ToonGridSeason[]; episodes: ToonGridEpisode[]; path: string } | null> {
-  const slugRes = await resolveSeriesSlug(title, "series");
-  if (!slugRes.ok || !slugRes.match) return null;
-  const match = slugRes.match;
+  const hit = await findEpisodePage(title, season, 1);
+  if (!hit.ok) return null;
+  const data = hit.data;
 
-  const [seriesRes, episodeRes] = await Promise.all([
-    toonFetch<{ availableSeasons?: { seasonNumber?: number; name?: string }[] }>(
-      `/series/${encodeURIComponent(match.id)}`,
-      {},
-      { attempts: 2 },
-    ),
-    toonFetch<{
-      seasons?: { seasonNumber?: number; name?: string }[];
-      episodes?: { url?: string; image?: string; episodeNumber?: string; title?: string }[];
-    }>(
-      `/episode/${encodeURIComponent(episodeSlug(match.id, season, 1))}`,
-      {},
-      { attempts: 2 },
-    ),
-  ]);
-
-  if (!episodeRes.ok) return null;
-
-  const rawEpisodes = Array.isArray(episodeRes.data.episodes)
-    ? episodeRes.data.episodes
-    : [];
+  const rawEpisodes = Array.isArray(data.episodes) ? data.episodes : [];
   const seen = new Set<number>();
   const episodes: ToonGridEpisode[] = [];
   for (const raw of rawEpisodes) {
@@ -874,18 +1110,22 @@ export async function getToonSeasonGrid(
 
   /* The episode page's own season tabs first (what playback can actually
      switch to), then the series page, then a single-season fallback. */
-  const fromEpisode = (Array.isArray(episodeRes.data.seasons)
-    ? episodeRes.data.seasons
-    : []
-  )
+  const fromEpisode = (Array.isArray(data.seasons) ? data.seasons : [])
     .map((s) => ({ number: Number(s.seasonNumber) || 0, name: s.name || "" }))
     .filter((s) => s.number > 0);
-  const fromSeries = seriesRes.ok
-    ? (seriesRes.data.availableSeasons ?? [])
+  let source = fromEpisode;
+  if (!source.length) {
+    const seriesRes = await toonFetch<{ availableSeasons?: { seasonNumber?: number; name?: string }[] }>(
+      `/series/${encodeURIComponent(hit.match?.id ?? hit.prefix)}`,
+      {},
+      { attempts: 2 },
+    );
+    if (seriesRes.ok) {
+      source = (seriesRes.data.availableSeasons ?? [])
         .map((s) => ({ number: Number(s.seasonNumber) || 0, name: s.name || "" }))
-        .filter((s) => s.number > 0)
-    : [];
-  const source = fromEpisode.length ? fromEpisode : fromSeries;
+        .filter((s) => s.number > 0);
+    }
+  }
 
   const seasons: ToonGridSeason[] = source.length
     ? source.map((s) => ({
@@ -895,5 +1135,5 @@ export async function getToonSeasonGrid(
       }))
     : [{ number: season, name: `Season ${season}`, episodeCount: episodes.length }];
 
-  return { seasons, episodes, path: episodeRes.path };
+  return { seasons, episodes, path: hit.path };
 }

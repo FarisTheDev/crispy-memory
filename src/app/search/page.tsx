@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Search as SearchIcon } from "lucide-react";
 import { Poster } from "@/components/PosterCard";
 import { searchAnime, type Anime } from "@/lib/tmdb";
-import { searchToon, type ToonSearchItem } from "@/lib/toonStreamApi";
+import { searchToonSmart, type ToonSearchItem } from "@/lib/toonStreamApi";
 import { CATALOGUE } from "@/lib/catalogue";
 
 export const metadata: Metadata = { title: "Search" };
@@ -32,7 +32,7 @@ export default async function SearchPage({
     try {
       /* The ToonStream scraper API is the single stream index now — it
          returns absolute provider links straight from its /search route. */
-      const res = await searchToon(query);
+      const res = await searchToonSmart(query);
       if (res.ok) streams = res.data.results ?? [];
       else streamNote = res.message;
     } catch {

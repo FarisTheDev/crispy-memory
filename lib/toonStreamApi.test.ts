@@ -17,6 +17,8 @@ import {
   normalizeTitle,
   parseEpisodeUrl,
   pickBestMatch,
+  slugPrefixes,
+  slugifyTitle,
   titleVariants,
 } from "./toonStreamApi";
 
@@ -59,6 +61,27 @@ check(
   ["One Punch Man (2015)", "One Punch Man"],
 );
 check("too-short titles are dropped", titleVariants("Up"), []);
+
+/* ------------------------------------------------------------------ */
+/* slugifyTitle / slugPrefixes                                         */
+/* ------------------------------------------------------------------ */
+
+check("slug strips macrons and punctuation", slugifyTitle("Naruto Shippūden"), "naruto-shippuden");
+check("slug from a colon title", slugifyTitle("The Last: Naruto the Movie"), "the-last-naruto-the-movie");
+check("slug normalises the multiplication sign", slugifyTitle("SPY×FAMILY"), "spy-x-family");
+check("empty title has no slug", slugifyTitle(""), null);
+check(
+  "prefixes lead with the canonical series id",
+  slugPrefixes("Naruto Shippuden", "naruto-shippuden-hindi-dub"),
+  ["naruto-shippuden-hindi-dub", "naruto-shippuden"],
+);
+check("prefixes from the title alone", slugPrefixes("Naruto Shippuden"), ["naruto-shippuden"]);
+check("prefixes dedupe the id against the title", slugPrefixes("Naruto", "naruto"), ["naruto"]);
+check(
+  "prefixes are capped at three",
+  slugPrefixes("Foo: Bar (2015)", "the-id").length,
+  3,
+);
 
 /* ------------------------------------------------------------------ */
 /* matchScore                                                          */
