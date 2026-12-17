@@ -20,8 +20,9 @@ const UA =
  */
 
 export const dynamic = "force-dynamic";
-/* The API's play_url proxy may take up to 25s upstream; give this route room
-   so we do not abandon play_url just before it answers. */
+/* The ToonStream API's embed resolver scrapes the page and unwraps the ad
+   chain before it 302s — give this route room so we do not abandon it
+   just before it answers. */
 export const maxDuration = 30;
 
 /* Short-lived HTML cache so repeated watches of the same server do not
@@ -88,7 +89,9 @@ export async function GET(req: Request) {
         },
         cache: "no-store",
         redirect: "follow",
-        signal: AbortSignal.timeout(14_000),
+        /* The API resolver (page scrape + ad-chain unwrap) can take ~20s on
+           a cold start before it 302s to the final player. */
+        signal: AbortSignal.timeout(25_000),
       });
     } catch {
       continue;

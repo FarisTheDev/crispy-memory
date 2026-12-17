@@ -10,7 +10,7 @@
     "test:media": "tsx lib/mediaExtract.test.ts",
     "test:stream": "tsx lib/streamProbe.test.ts",
     "test": "npm run test:media && npm run test:stream && npm run test:api && npm run test:embed",
-    "test:api": "tsx lib/animeApi.test.ts",
+    "test:api": "tsx lib/toonStreamApi.test.ts && tsx lib/toonStreamApi.e2e.test.ts",
     "test:embed": "tsx lib/embedHtml.test.ts"
   },
   "dependencies": {

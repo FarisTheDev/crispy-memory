@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Search as SearchIcon } from "lucide-react";
 import { Poster } from "@/components/PosterCard";
 import { searchAnime, type Anime } from "@/lib/tmdb";
-import { searchStreams, type ApiSearchResult } from "@/lib/animeApi";
+import { searchToon, type ToonSearchItem } from "@/lib/toonStreamApi";
 import { CATALOGUE } from "@/lib/catalogue";
 
 export const metadata: Metadata = { title: "Search" };
@@ -20,7 +20,7 @@ export default async function SearchPage({
   const query = q.trim();
 
   let anime: Anime[] = [];
-  let streams: ApiSearchResult[] = [];
+  let streams: ToonSearchItem[] = [];
   let streamNote: string | null = null;
 
   if (query) {
@@ -30,9 +30,9 @@ export default async function SearchPage({
       anime = [];
     }
     try {
-      /* Search both scrapers (source=all): ToonStream has the richer catalog,
-         AnimeSalt covers what it misses. */
-      const res = await searchStreams(query, "all");
+      /* The ToonStream scraper API is the single stream index now — it
+         returns absolute provider links straight from its /search route. */
+      const res = await searchToon(query);
       if (res.ok) streams = res.data.results ?? [];
       else streamNote = res.message;
     } catch {

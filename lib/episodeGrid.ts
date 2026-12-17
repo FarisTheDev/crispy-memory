@@ -5,14 +5,14 @@ import {
   type TmdbEpisode,
   type TmdbSeason,
 } from "@/lib/tmdb";
-import { getEpisodes, resolveSeriesUrl, type ApiEpisode } from "@/lib/animeApi";
+import { getToonSeasonGrid } from "@/lib/toonStreamApi";
 
 /**
  * The episode grid for the watch page.
  *
  * Order of truth:
  *   1. TMDb season data (names, stills, air dates) when a key is configured
- *   2. the ToonsWorld API's own season/episode grid — same source as the
+ *   2. the ToonStream API's own season/episode grid — same source as the
  *      stream, so the numbers always line up with what will play
  *   3. a synthesised grid from the known episode count, so the player is
  *      never blocked by a missing metadata key
@@ -85,35 +85,24 @@ export async function buildEpisodeGrid(opts: {
     }
   }
 
-  /* 2 — ToonsWorld API grid */
+  /* 2 — ToonStream API grid (the same source the player streams from) */
   try {
-    const seriesUrl = await resolveSeriesUrl(title);
-    if (seriesUrl) {
-      const res = await getEpisodes(seriesUrl, season);
-      if (res.ok && res.data.episodes?.length) {
-        const apiSeasons: GridSeason[] = (res.data.seasons ?? []).map((s) => ({
-          number: Number(s.seasonNum) || 1,
-          name: s.name || `Season ${s.seasonNum}`,
-          episodeCount: 0,
-        }));
-        const counted = apiSeasons.map((s) => ({
-          ...s,
-          episodeCount:
-            s.number === season ? res.data.episodes!.length : s.episodeCount,
-        }));
-        return {
-          source: `api:${res.path}`,
-          seasons: counted.length ? counted : [{ number: season, name: `Season ${season}`, episodeCount: res.data.episodes.length }],
-          episodes: res.data.episodes.map((e: ApiEpisode) => ({
-            number: Number(e.episode) || 0,
-            title: e.title || `Episode ${e.episode}`,
-            still: e.image || null,
-            overview: null,
-            airDate: null,
-            source: "api" as const,
-          })),
-        };
-      }
+    const grid = await getToonSeasonGrid(title, season);
+    if (grid && grid.episodes.length) {
+      return {
+        source: `toon:${grid.path}`,
+        seasons: grid.seasons.length
+          ? grid.seasons
+          : [{ number: season, name: `Season ${season}`, episodeCount: grid.episodes.length }],
+        episodes: grid.episodes.map((e) => ({
+          number: e.number,
+          title: e.title,
+          still: e.still,
+          overview: null,
+          airDate: null,
+          source: "api" as const,
+        })),
+      };
     }
   } catch {
     /* fall through to the synthesised grid */
