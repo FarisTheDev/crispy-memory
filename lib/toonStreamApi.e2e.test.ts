@@ -96,6 +96,23 @@ const searchLastNaruto = {
   },
 };
 
+const searchOldStyle = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    searchQuery: "oldstyle",
+    results: [
+      {
+        id: "oldstyle",
+        title: "OldStyle",
+        url: "/series/oldstyle",
+        contentType: "series",
+      },
+    ],
+    pagination: { hasNextPage: false },
+  },
+};
+
 const emptySearch = {
   success: true,
   data: {
@@ -114,15 +131,111 @@ const episodeNaruto1x1 = {
     episodeSlug: "naruto-1x1",
     pageType: "episode",
     title: "",
+    languages: ["English", "Hindi", "Japanese"],
     image: "https://image.tmdb.org/t/p/w500/vauCEnR7CiyBDzRCeElKkCaXIYu.jpg",
     description: "Twelve years earlier, the fearsome Nine-Tailed Fox attacked…",
     duration: "24",
     year: "2002",
-    episodes: [
-      { url: "/episode/naruto-1x1/", image: "https://image.tmdb.org/t/p/w500/e1.jpg" },
-      { url: "/episode/naruto-1x2/", image: "https://image.tmdb.org/t/p/w500/e2.jpg" },
-      { url: "/episode/naruto-1x3/", image: "https://image.tmdb.org/t/p/w500/e3.jpg" },
+    seasons: [
+      { seasonNumber: 1, name: "Season One" },
+      { seasonNumber: 2, name: "Season Two" },
     ],
+    episodes: [
+      {
+        seasonNumber: 1,
+        episodeNumber: "1x1",
+        title: "S 1 | E 1",
+        url: "/episode/naruto-1x1/",
+        image: "https://image.tmdb.org/t/p/w500/e1.jpg",
+      },
+      {
+        seasonNumber: 1,
+        episodeNumber: "1x2",
+        title: "My Name is Konohamaru!",
+        url: "/episode/naruto-1x2/",
+        image: "https://image.tmdb.org/t/p/w500/e2.jpg",
+      },
+      {
+        seasonNumber: 1,
+        episodeNumber: "1x3",
+        title: "S 1 | E 3",
+        url: "/episode/naruto-1x3/",
+        image: "https://image.tmdb.org/t/p/w500/e3.jpg",
+      },
+    ],
+    servers: [
+      {
+        serverNumber: 1,
+        displayNumber: 1,
+        name: "Ruby",
+        targetId: 1,
+        isActive: true,
+        originalSrc: "https://rubystm.com/e/narutormy.html",
+        src: "https://rubystm.com/e/narutormy.html",
+      },
+      {
+        serverNumber: 2,
+        displayNumber: 2,
+        name: "filesunny",
+        targetId: 2,
+        isActive: false,
+        originalSrc: "https://filesunny-play.com/embed/n1",
+        src: "https://filesunny-play.com/embed/n1",
+      },
+      {
+        serverNumber: 3,
+        displayNumber: 3,
+        name: "Moly",
+        targetId: 3,
+        isActive: false,
+        originalSrc: "https://vidmoly.net/embed/n1.html",
+        src: "https://vidmoly.net/embed/n1.html",
+      },
+      {
+        serverNumber: 4,
+        displayNumber: 4,
+        name: "Short",
+        targetId: 4,
+        isActive: false,
+        originalSrc: "https://abyssplayer.com/n1",
+        src: "https://abyssplayer.com/n1",
+      },
+      {
+        serverNumber: 5,
+        displayNumber: 5,
+        name: "Play",
+        targetId: 5,
+        isActive: false,
+        originalSrc: "https://ravok.buzz/e/n1.html",
+        src: "https://ravok.buzz/e/n1.html",
+      },
+      {
+        serverNumber: 6,
+        displayNumber: 6,
+        name: "vidara",
+        targetId: 6,
+        isActive: false,
+        originalSrc: "https://vidara.to/e/n1",
+        src: "https://vidara.to/e/n1",
+      },
+    ],
+  },
+};
+
+/* A page whose servers[] is still empty — playback must fall back to the
+   API's embed resolver picking the default player. */
+const episodeOldStyle = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    episodeUrl: `${SITE}/episode/oldstyle-1x1/`,
+    episodeSlug: "oldstyle-1x1",
+    pageType: "episode",
+    title: "",
+    image: "https://image.tmdb.org/t/p/w500/vauCEnR7CiyBDzRCeElKkCaXIYu.jpg",
+    description: "Legacy episode page.",
+    duration: "24",
+    episodes: [{ url: "/episode/oldstyle-1x1/", image: "https://image.tmdb.org/t/p/w500/e1.jpg" }],
     servers: [],
   },
 };
@@ -176,6 +289,7 @@ function route(url: URL): Response {
     const query = decodeURIComponent(path.slice("/search/".length)).toLowerCase();
     if (query === "naruto") return json(searchNaruto);
     if (query === "the last: naruto the movie") return json(searchLastNaruto);
+    if (query === "oldstyle") return json(searchOldStyle);
     if (query === "netfail") throw new Error("socket hang up");
     if (query === "transportfail") {
       return json({
@@ -203,6 +317,7 @@ function route(url: URL): Response {
   }
 
   if (path === "/episode/naruto-1x1") return json(episodeNaruto1x1);
+  if (path === "/episode/oldstyle-1x1") return json(episodeOldStyle);
   if (path === "/episode/transportfail-1x1") throw new Error("socket hang up");
   if (path.startsWith("/episode/")) return json({ error: "episode not found" }, 404);
   if (path === "/series/naruto") return json(seriesNaruto);
@@ -228,31 +343,55 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
 }) as typeof fetch;
 
 async function main() {
-  /* ---- TV: search → match → episode → embed resolution ---- */
+  /* ---- TV: search → match → episode → the page's server list ---- */
   const tv = await resolveEpisodeStream({ title: "Naruto", season: 1, episode: 1, mediaType: "tv" });
   check("tv resolves", tv.ok, true);
   if (tv.ok) {
     check("exact series slug wins", tv.seriesSlug, "naruto");
-    check("one auto stream", tv.streams.length, 1);
+    check(
+      "site server names become labels",
+      tv.streams.map((s) => s.server),
+      ["Ruby", "filesunny", "Moly", "Play", "vidara"],
+    );
+    check("blocked Short server dropped", tv.streams.some((s) => s.server === "Short"), false);
     const s = tv.streams[0];
+    check("default server leads", s.server, "Ruby");
+    check("default note", s.note, "default server");
+    check("mirror note", tv.streams[1].note, "mirror");
+    check("episode languages joined", s.language, "English, Hindi, Japanese");
+    check(
+      "play_url is the API resolver",
+      s.play_url,
+      apiEmbedUrl("https://rubystm.com/e/narutormy.html"),
+    );
+    check("raw embed kept as link", s.link, "https://rubystm.com/e/narutormy.html");
+    check("verified server list", s.verified, true);
+    check("never direct media", s.direct, false);
+    check("chosen is the default server", tv.chosen?.server, "Ruby");
+    check("stage ok", tv.stage, "ok");
+  }
+
+  /* ---- Empty servers[] falls back to the API's default-player resolver ---- */
+  const legacy = await resolveEpisodeStream({ title: "OldStyle", season: 1, episode: 1, mediaType: "tv" });
+  check("legacy page resolves", legacy.ok, true);
+  if (legacy.ok) {
+    check("one auto stream", legacy.streams.length, 1);
+    const s = legacy.streams[0];
     check("server label", s.server, "ToonStream");
-    check("language", s.language, "Multi");
     check(
       "link is the episode page",
       s.link,
-      `${SITE}/episode/naruto-1x1/`,
+      `${SITE}/episode/oldstyle-1x1/`,
     );
     check(
       "play_url is the API resolver",
       s.play_url,
-      apiEmbedUrl(`${SITE}/episode/naruto-1x1/`),
+      apiEmbedUrl(`${SITE}/episode/oldstyle-1x1/`),
     );
     check("embedUrl is the resolved player", s.embedUrl, RESOLVED_EMBED);
     check("pre-resolution verified the chain", s.verified, true);
     check("note names the resolved host", s.note, "resolved · nuvorel");
-    check("never direct media", s.direct, false);
-    check("chosen is the first stream", tv.chosen?.server, "ToonStream");
-    check("stage ok", tv.stage, "ok");
+    check("chosen is the auto stream", legacy.chosen?.server, "ToonStream");
   }
 
   /* ---- Transient 503 is retried, then succeeds ---- */
@@ -323,12 +462,18 @@ async function main() {
   const grid = await getToonSeasonGrid("Naruto", 1);
   check("grid resolves", Boolean(grid), true);
   if (grid) {
-    check("seasons from the series page", grid.seasons.map((s) => s.number), [1, 2]);
+    check("seasons from the episode page", grid.seasons.map((s) => s.number), [1, 2]);
+    check(
+      "episode page's season names win over the series page",
+      grid.seasons.map((s) => s.name),
+      ["Season One", "Season Two"],
+    );
     check("current season counted", grid.seasons[0].episodeCount, 3);
     check("other season uncouned", grid.seasons[1].episodeCount, 0);
-    check("episode numbers parsed", grid.episodes.map((e) => e.number), [1, 2, 3]);
+    check("episode numbers from the payload", grid.episodes.map((e) => e.number), [1, 2, 3]);
     check("stills attached", grid.episodes[0].still, "https://image.tmdb.org/t/p/w500/e1.jpg");
-    check("titles synthesised", grid.episodes[0].title, "Episode 1");
+    check("index titles normalised", grid.episodes[0].title, "Episode 1");
+    check("real titles pass through", grid.episodes[1].title, "My Name is Konohamaru!");
   }
 }
 

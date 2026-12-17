@@ -463,21 +463,31 @@ interface RawIframe {
   active?: boolean;
 }
 
-/** Map a movie page's videoOptions.iframes to Player streams: active
- *  option first, host-based labels with duplicate suffixes, blocked
- *  hosts dropped, and every entry pointing at the API's resolver. */
-export function movieStreamsFromIframes(
-  iframes: readonly RawIframe[],
+interface EmbedOption {
+  /** Site-supplied brand label ("Ruby", "Moly"); falls back to the host. */
+  label?: string;
+  originalSrc?: string;
+  src?: string;
+  active?: boolean;
+}
+
+/**
+ * Shared shaping for embed option lists (movie iframes and episode servers):
+ * active/default option first, duplicate labels numbered, blocked hosts
+ * dropped, and every entry pointing at the API's embed resolver.
+ */
+function embedStreamsFromOptions(
+  options: readonly EmbedOption[],
   language: string,
 ): ToonStream[] {
-  const ordered = [...iframes].sort(
+  const ordered = [...options].sort(
     (a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)),
   );
   const seen = new Map<string, number>();
   const streams: ToonStream[] = [];
 
-  for (const iframe of ordered) {
-    const raw = iframe?.originalSrc?.trim();
+  for (const option of ordered) {
+    const raw = (option.originalSrc || option.src || "").trim();
     if (!raw) continue;
     let link: string;
     try {
@@ -487,7 +497,7 @@ export function movieStreamsFromIframes(
     }
     if (!/^https?:/i.test(link)) continue;
 
-    const base = hostLabel(link);
+    const base = option.label?.trim() || hostLabel(link);
     const count = (seen.get(base) ?? 0) + 1;
     seen.set(base, count);
     const server = count > 1 ? `${base} ${count}` : base;
@@ -502,11 +512,45 @@ export function movieStreamsFromIframes(
       playableUrl: null,
       verified: true,
       direct: false,
-      note: iframe.active ? "default server" : "mirror",
+      note: option.active ? "default server" : "mirror",
       hls: false,
     });
   }
   return streams;
+}
+
+/** Map a movie page's videoOptions.iframes to Player streams (host-based
+ *  labels — the movie payload carries no server names). */
+export function movieStreamsFromIframes(
+  iframes: readonly RawIframe[],
+  language: string,
+): ToonStream[] {
+  return embedStreamsFromOptions(iframes, language);
+}
+
+interface RawEpisodeServer {
+  name?: string;
+  originalSrc?: string;
+  src?: string;
+  isActive?: boolean;
+  displayNumber?: number;
+}
+
+/** Map an episode page's servers[] (site brand names + embed URLs) to
+ *  Player streams — the default/active server leads the button row. */
+export function episodeStreamsFromServers(
+  servers: readonly RawEpisodeServer[],
+  language: string,
+): ToonStream[] {
+  return embedStreamsFromOptions(
+    servers.map((server) => ({
+      label: server?.name,
+      originalSrc: server?.originalSrc,
+      src: server?.src,
+      active: server?.isActive,
+    })),
+    language,
+  );
 }
 
 /** Single auto-resolved stream for pages whose server list the API does not
@@ -593,8 +637,10 @@ function probe(path: string, status: number) {
 /**
  * Title + season + episode → playable ToonStream servers.
  *
- * TV:     search → series slug → /episode/{slug}-{s}x{e} → auto-resolved
- *         default player (the API's /api/embed resolver).
+ * TV:     search → series slug → /episode/{slug}-{s}x{e} → the page's
+ *         servers[] (brand-named embed list; the default server leads).
+ *         When a page carries no servers, fall back to the API's
+ *         /api/embed resolver picking the default player.
  * Movie:  search → movie slug → /movies/{path} → the full iframe list.
  */
 export async function resolveEpisodeStream(options: {
@@ -673,7 +719,9 @@ export async function resolveEpisodeStream(options: {
   const slug = episodeSlug(match.id, options.season, options.episode);
   const res = await toonFetch<{
     episodeUrl?: string;
-    episodes?: { url?: string; image?: string }[];
+    episodes?: { url?: string; image?: string; episodeNumber?: string; title?: string }[];
+    servers?: RawEpisodeServer[];
+    languages?: string[];
     image?: string | null;
     description?: string;
     duration?: string;
@@ -691,7 +739,9 @@ export async function resolveEpisodeStream(options: {
     };
   }
   const data = res.data;
+  const servers = Array.isArray(data.servers) ? data.servers : [];
   const hasContent =
+    servers.length > 0 ||
     (Array.isArray(data.episodes) && data.episodes.length > 0) ||
     Boolean(data.image) ||
     Boolean(data.description) ||
@@ -700,16 +750,37 @@ export async function resolveEpisodeStream(options: {
     return { ok: false, stage: "episode", message: missMessage, path: res.path };
   }
 
-  const episodePage = absoluteUrl(data.episodeUrl, `/episode/${slug}/`);
-  const stream = await buildAutoStream(episodePage, "Multi", "ToonStream");
+  const language =
+    Array.isArray(data.languages) && data.languages.length
+      ? data.languages.join(", ")
+      : "Multi";
+
+  let streams: ToonStream[] = servers.length
+    ? episodeStreamsFromServers(servers, language)
+    : [];
+  if (!streams.length) {
+    /* No server list on this page (or every entry was blocked) — let the
+       API's embed resolver pick the default player instead. */
+    const episodePage = absoluteUrl(data.episodeUrl, `/episode/${slug}/`);
+    streams = [await buildAutoStream(episodePage, language, "ToonStream")];
+  }
+  if (!streams.length) {
+    return {
+      ok: false,
+      stage: "streams",
+      message: "No working server was found for this episode.",
+      path: res.path,
+    };
+  }
+
   return {
     ok: true,
     stage: "ok",
     provider: "toonstream",
     seriesSlug: match.id,
     seriesTitle: match.title,
-    streams: [stream],
-    chosen: stream,
+    streams,
+    chosen: streams[0],
     path: res.path,
   };
 }
@@ -730,12 +801,28 @@ export interface ToonGridEpisode {
   still: string | null;
 }
 
+/** Episode number from the payload's "4x1" field, else from its URL. */
+function parseEpisodeRef(raw: {
+  episodeNumber?: unknown;
+  url?: string;
+}): { season: number; episode: number } | null {
+  const field = typeof raw.episodeNumber === "string" ? raw.episodeNumber.trim() : "";
+  const match = /^(\d+)x(\d+)$/.exec(field);
+  if (match) return { season: Number(match[1]), episode: Number(match[2]) };
+  return raw.url ? parseEpisodeUrl(raw.url) : null;
+}
+
+/** The site labels rows "S 4 | E 1" — an index, not a title. */
+function looksLikeIndexTitle(title: string): boolean {
+  return title.includes("|") && title.toUpperCase().startsWith("S");
+}
+
 /**
- * Season grid from the same source as playback: `/series/{slug}` gives the
- * site's real season list, `/episode/{slug}-{s}x1` lists that season's
- * episodes (numbers parsed from their URLs, stills from their images).
- * Returns null when the title cannot be resolved — callers fall through to
- * a synthesised grid.
+ * Season grid from the same source as playback: `/episode/{slug}-{s}x1`
+ * carries that season's episodes (numbers, titles, stills) plus the season
+ * list; `/series/{slug}` is the fallback when the episode page omits
+ * seasons. Returns null when the title cannot be resolved — callers fall
+ * through to a synthesised grid.
  */
 export async function getToonSeasonGrid(
   title: string,
@@ -751,7 +838,10 @@ export async function getToonSeasonGrid(
       {},
       { attempts: 2 },
     ),
-    toonFetch<{ episodes?: { url?: string; image?: string }[] }>(
+    toonFetch<{
+      seasons?: { seasonNumber?: number; name?: string }[];
+      episodes?: { url?: string; image?: string; episodeNumber?: string; title?: string }[];
+    }>(
       `/episode/${encodeURIComponent(episodeSlug(match.id, season, 1))}`,
       {},
       { attempts: 2 },
@@ -766,28 +856,43 @@ export async function getToonSeasonGrid(
   const seen = new Set<number>();
   const episodes: ToonGridEpisode[] = [];
   for (const raw of rawEpisodes) {
-    const parsed = raw?.url ? parseEpisodeUrl(raw.url) : null;
+    const parsed = raw ? parseEpisodeRef(raw) : null;
     if (!parsed || seen.has(parsed.episode)) continue;
     seen.add(parsed.episode);
+    const rawTitle = typeof raw.title === "string" ? raw.title.trim() : "";
     episodes.push({
       number: parsed.episode,
-      title: `Episode ${parsed.episode}`,
+      title:
+        rawTitle && !looksLikeIndexTitle(rawTitle)
+          ? rawTitle
+          : `Episode ${parsed.episode}`,
       still: raw.image ? String(raw.image) : null,
     });
   }
   episodes.sort((a, b) => a.number - b.number);
   if (!episodes.length) return null;
 
-  const available = seriesRes.ok ? seriesRes.data.availableSeasons ?? [] : [];
-  const seasons: ToonGridSeason[] = available.length
-    ? available.map((s) => {
-        const number = Number(s.seasonNumber) || 1;
-        return {
-          number,
-          name: s.name || `Season ${number}`,
-          episodeCount: number === season ? episodes.length : 0,
-        };
-      })
+  /* The episode page's own season tabs first (what playback can actually
+     switch to), then the series page, then a single-season fallback. */
+  const fromEpisode = (Array.isArray(episodeRes.data.seasons)
+    ? episodeRes.data.seasons
+    : []
+  )
+    .map((s) => ({ number: Number(s.seasonNumber) || 0, name: s.name || "" }))
+    .filter((s) => s.number > 0);
+  const fromSeries = seriesRes.ok
+    ? (seriesRes.data.availableSeasons ?? [])
+        .map((s) => ({ number: Number(s.seasonNumber) || 0, name: s.name || "" }))
+        .filter((s) => s.number > 0)
+    : [];
+  const source = fromEpisode.length ? fromEpisode : fromSeries;
+
+  const seasons: ToonGridSeason[] = source.length
+    ? source.map((s) => ({
+        number: s.number,
+        name: s.name || `Season ${s.number}`,
+        episodeCount: s.number === season ? episodes.length : 0,
+      }))
     : [{ number: season, name: `Season ${season}`, episodeCount: episodes.length }];
 
   return { seasons, episodes, path: episodeRes.path };

@@ -9,6 +9,7 @@ import {
   TOON_API_BASE,
   apiEmbedUrl,
   episodeSlug,
+  episodeStreamsFromServers,
   hostLabel,
   isBlockedServer,
   matchScore,
@@ -209,6 +210,59 @@ check("flagged verified", streams[0]?.verified, true);
 check("hls flag false", streams[0]?.hls, false);
 check("raw embed kept as link", streams[0]?.link, "https://vidmoly.net/embed-huv268w6a1a7.html");
 check("empty iframe list maps to no streams", movieStreamsFromIframes([], "Multi"), []);
+
+/* ------------------------------------------------------------------ */
+/* episodeStreamsFromServers                                           */
+/* ------------------------------------------------------------------ */
+
+const episodeServers = [
+  {
+    serverNumber: 1,
+    displayNumber: 1,
+    name: "Ruby",
+    isActive: true,
+    originalSrc: "https://rubystm.com/e/narutormy.html",
+    src: "https://rubystm.com/e/narutormy.html",
+  },
+  {
+    serverNumber: 2,
+    name: "filesunny",
+    isActive: false,
+    originalSrc: "https://filesunny-play.com/embed/n1",
+  },
+  { serverNumber: 3, name: "Moly", isActive: false, src: "https://vidmoly.net/embed/n1.html" },
+  { serverNumber: 4, name: "Short", isActive: false, originalSrc: "https://abyssplayer.com/n1" },
+  { serverNumber: 5, name: "Play", isActive: false, originalSrc: "https://ravok.buzz/e/n1.html" },
+  { serverNumber: 6, name: "vidara", isActive: false, originalSrc: "https://vidara.to/e/n1" },
+];
+
+const epStreams = episodeStreamsFromServers(episodeServers, "English, Hindi, Japanese");
+
+check(
+  "site server names become labels",
+  epStreams.map((s) => s.server),
+  ["Ruby", "filesunny", "Moly", "Play", "vidara"],
+);
+check("blocked Short server dropped", epStreams.some((s) => s.server === "Short"), false);
+check("default (active) server leads", epStreams[0]?.server, "Ruby");
+check("default note", epStreams[0]?.note, "default server");
+check("mirror note", epStreams[1]?.note, "mirror");
+check("episode languages joined", epStreams[0]?.language, "English, Hindi, Japanese");
+check(
+  "episode play_url uses the resolver",
+  epStreams[0]?.play_url,
+  apiEmbedUrl("https://rubystm.com/e/narutormy.html"),
+);
+check("raw embed kept as link", epStreams[0]?.link, "https://rubystm.com/e/narutormy.html");
+check("src-only entries still map", epStreams[2]?.link, "https://vidmoly.net/embed/n1.html");
+check("duplicate site names numbered", episodeStreamsFromServers(
+  [
+    { name: "Moly", originalSrc: "https://vidmoly.net/a.html" },
+    { name: "Moly", originalSrc: "https://vidmoly.net/b.html" },
+  ],
+  "Multi",
+).map((s) => s.server), ["Moly", "Moly 2"]);
+check("empty server list maps to no streams", episodeStreamsFromServers([], "Multi"), []);
 
 /* ------------------------------------------------------------------ */
 
