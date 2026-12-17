@@ -10,8 +10,10 @@
 import {
   apiEmbedUrl,
   getToonSeasonGrid,
+  matchScore,
   resolveEpisodeStream,
   searchToon,
+  searchToonSmart,
 } from "./toonStreamApi";
 
 let pass = 0;
@@ -110,6 +112,183 @@ const searchOldStyle = {
       },
     ],
     pagination: { hasNextPage: false },
+  },
+};
+
+/* The provider's search answers some queries with unrelated results —
+   exactly what it returned live for "Naruto Shippuden". */
+const searchJunkShippuden = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    searchQuery: "Naruto Shippuden",
+    results: [
+      {
+        id: "studio-apartment-good-lighting-angel-included",
+        title: "Studio Apartment, Good Lighting, Angel Included",
+        url: "/series/studio-apartment-good-lighting-angel-included",
+        contentType: "series",
+      },
+      {
+        id: "toilet-bound-hanako-kun",
+        title: "Toilet-Bound Hanako-kun",
+        url: "/series/toilet-bound-hanako-kun",
+        contentType: "series",
+      },
+      {
+        id: "lego-one-piece",
+        title: "LEGO ONE PIECE",
+        url: "/series/lego-one-piece",
+        contentType: "series",
+      },
+    ],
+    pagination: { hasNextPage: false },
+  },
+};
+
+const searchBoruto = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    searchQuery: "boruto",
+    results: [
+      {
+        id: "boruto-naruto-next-generations",
+        title: "Boruto: Naruto Next Generations",
+        url: "/series/boruto-naruto-next-generations",
+        contentType: "series",
+      },
+    ],
+    pagination: { hasNextPage: false },
+  },
+};
+
+/* Live-shaped Shippūden episode: series slug (naruto-shippuden-hindi-dub)
+   differs from the episode permalink prefix (naruto-shippuden), dup server
+   names, and blocked hosts in the list. */
+const episodeShippuden1x1 = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    episodeUrl: `${SITE}/episode/naruto-shippuden-1x1/`,
+    episodeSlug: "naruto-shippuden-1x1",
+    pageType: "episode",
+    title: "Naruto Shippūden 1x1",
+    languages: ["English", "Hindi"],
+    image: "https://image.tmdb.org/t/p/w500/x.jpg",
+    description: "After 2 and a half years Naruto finally returns to his village…",
+    duration: "23",
+    navigation: { seriesPage: "/series/naruto-shippuden-hindi-dub" },
+    seasons: [
+      { seasonNumber: 1, name: "Season 1" },
+      { seasonNumber: 2, name: "Season 2" },
+    ],
+    episodes: [
+      {
+        seasonNumber: 1,
+        episodeNumber: "1x1",
+        title: "S 1 | E 1",
+        url: "/episode/naruto-shippuden-1x1/",
+        image: "https://image.tmdb.org/t/p/w500/s1.jpg",
+      },
+      {
+        seasonNumber: 1,
+        episodeNumber: "1x2",
+        title: "S 1 | E 2",
+        url: "/episode/naruto-shippuden-1x2/",
+        image: "https://image.tmdb.org/t/p/w500/s2.jpg",
+      },
+    ],
+    servers: [
+      {
+        serverNumber: 0,
+        displayNumber: 1,
+        name: "Ruby",
+        isActive: true,
+        originalSrc: "https://rubystm.com/e/qpac1vj5y0hz.html",
+        src: "https://rubystm.com/e/qpac1vj5y0hz.html",
+      },
+      {
+        serverNumber: 1,
+        displayNumber: 2,
+        name: "Ruby",
+        isActive: false,
+        originalSrc: "https://rubystm.com/e/xoqjn1xk4pkj.html",
+        src: "https://rubystm.com/e/xoqjn1xk4pkj.html",
+      },
+      {
+        serverNumber: 2,
+        displayNumber: 3,
+        name: "Watch/DL",
+        isActive: false,
+        originalSrc: "https://filesforever.link/embed/usgfvy0",
+        src: "https://filesforever.link/embed/usgfvy0",
+      },
+      {
+        serverNumber: 7,
+        displayNumber: 8,
+        name: "Short",
+        isActive: false,
+        originalSrc: "https://abyssplayer.com/czoaptlRH",
+        src: "https://abyssplayer.com/czoaptlRH",
+      },
+      {
+        serverNumber: 6,
+        displayNumber: 7,
+        name: "Moly",
+        isActive: false,
+        originalSrc: "https://vidmoly.net/embed-mx61vk7ffuby.html",
+        src: "https://vidmoly.net/embed-mx61vk7ffuby.html",
+      },
+    ],
+  },
+};
+
+const episodeBoruto1x1 = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    episodeUrl: `${SITE}/episode/boruto-naruto-next-generations-1x1/`,
+    episodeSlug: "boruto-naruto-next-generations-1x1",
+    title: "Boruto: Naruto Next Generations 1x1",
+    languages: ["English"],
+    description: "A new generation begins.",
+    duration: "24",
+    seasons: [{ seasonNumber: 1, name: "Season 1" }],
+    episodes: [
+      {
+        seasonNumber: 1,
+        episodeNumber: "1x1",
+        title: "S 1 | E 1",
+        url: "/episode/boruto-naruto-next-generations-1x1/",
+        image: "https://image.tmdb.org/t/p/w500/b1.jpg",
+      },
+    ],
+    servers: [
+      {
+        name: "Ruby",
+        isActive: true,
+        originalSrc: "https://rubystm.com/e/boruto1.html",
+        src: "https://rubystm.com/e/boruto1.html",
+      },
+    ],
+  },
+};
+
+const movieDirectNight = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    movieUrl: `${SITE}/movies/direct-movie-night/`,
+    moviePath: "direct-movie-night",
+    movieDetails: { title: "Direct Movie Night", language: "Hindi" },
+    videoOptions: {
+      servers: [],
+      iframes: [
+        { optionId: "options-0", active: true, originalSrc: "https://vidmoly.net/embed-dmn.html" },
+        { optionId: "options-1", active: false, originalSrc: "https://ravok.buzz/video/dmn1" },
+      ],
+    },
   },
 };
 
@@ -290,6 +469,8 @@ function route(url: URL): Response {
     if (query === "naruto") return json(searchNaruto);
     if (query === "the last: naruto the movie") return json(searchLastNaruto);
     if (query === "oldstyle") return json(searchOldStyle);
+    if (query === "naruto shippuden") return json(searchJunkShippuden);
+    if (query === "boruto") return json(searchBoruto);
     if (query === "netfail") throw new Error("socket hang up");
     if (query === "transportfail") {
       return json({
@@ -317,11 +498,14 @@ function route(url: URL): Response {
   }
 
   if (path === "/episode/naruto-1x1") return json(episodeNaruto1x1);
+  if (path === "/episode/naruto-shippuden-1x1") return json(episodeShippuden1x1);
+  if (path === "/episode/boruto-naruto-next-generations-1x1") return json(episodeBoruto1x1);
   if (path === "/episode/oldstyle-1x1") return json(episodeOldStyle);
   if (path === "/episode/transportfail-1x1") throw new Error("socket hang up");
   if (path.startsWith("/episode/")) return json({ error: "episode not found" }, 404);
   if (path === "/series/naruto") return json(seriesNaruto);
   if (path === "/movies/the-last-naruto-the-movie") return json(movieLastNaruto);
+  if (path === "/movies/direct-movie-night") return json(movieDirectNight);
   if (path === "/api/embed") {
     /* The resolver 302s to the final player. */
     return new Response(null, {
@@ -428,6 +612,91 @@ async function main() {
       apiEmbedUrl("https://vidmoly.net/embed-huv268w6a1a7.html"),
     );
     check("movie link is the raw embed", movie.streams[0].link, "https://vidmoly.net/embed-huv268w6a1a7.html");
+  }
+
+  /* ---- Junk search answer → the title-slug probe still finds the page ---- */
+  const shippuden = await resolveEpisodeStream({
+    title: "Naruto Shippuden",
+    season: 1,
+    episode: 1,
+    mediaType: "tv",
+  });
+  check("junk-search title resolves", shippuden.ok, true);
+  if (shippuden.ok) {
+    check(
+      "series slug from the title, not the junk results",
+      shippuden.seriesSlug,
+      "naruto-shippuden",
+    );
+    check(
+      "site server names become labels (dups numbered)",
+      shippuden.streams.map((s) => s.server),
+      ["Ruby", "Ruby 2", "Watch/DL", "Moly"],
+    );
+    check("blocked Short dropped", shippuden.streams.some((s) => s.server === "Short"), false);
+    check("default server leads", shippuden.chosen?.server, "Ruby");
+    check("episode languages joined", shippuden.streams[0].language, "English, Hindi");
+    check(
+      "play_url is the API resolver",
+      shippuden.streams[0].play_url,
+      apiEmbedUrl("https://rubystm.com/e/qpac1vj5y0hz.html"),
+    );
+  }
+
+  /* ---- Neither full query nor title slug works → single-token re-search ---- */
+  const boruto = await resolveEpisodeStream({
+    title: "Boruto Naruto",
+    season: 1,
+    episode: 1,
+    mediaType: "tv",
+  });
+  check("token re-search resolves", boruto.ok, true);
+  if (boruto.ok) {
+    check(
+      "token match scored against the original title",
+      boruto.seriesSlug,
+      "boruto-naruto-next-generations",
+    );
+    check("seriesTitle from the search hit", boruto.seriesTitle, "Boruto: Naruto Next Generations");
+  }
+
+  /* ---- Movie found by slug probe when search finds nothing ---- */
+  const directMovie = await resolveEpisodeStream({
+    title: "Direct Movie Night",
+    season: 1,
+    episode: 1,
+    mediaType: "movie",
+  });
+  check("movie slug probe resolves", directMovie.ok, true);
+  if (directMovie.ok) {
+    check("movie slug from the title", directMovie.seriesSlug, "direct-movie-night");
+    check("movie servers shaped", directMovie.streams.map((s) => s.server), ["vidmoly", "ravok"]);
+    check("movie page fetched exactly once (preload)", callCounts.get("/movies/direct-movie-night"), 1);
+  }
+
+  /* ---- Smart search drops junk and recovers via tokens ---- */
+  const smart = await searchToonSmart("Naruto Shippuden");
+  check("smart search answers", smart.ok, true);
+  if (smart.ok) {
+    check(
+      "smart search keeps only relevant hits",
+      smart.data.results.every((r) => matchScore("Naruto Shippuden", r.title) > 0.5),
+      true,
+    );
+    check(
+      "smart search recovers the show via tokens",
+      smart.data.results.some((r) => r.title.includes("Shippūden")),
+      true,
+    );
+  }
+
+  /* ---- The grid rides the same ladder ---- */
+  const shippudenGrid = await getToonSeasonGrid("Naruto Shippuden", 1);
+  check("grid resolves through the slug probe", Boolean(shippudenGrid), true);
+  if (shippudenGrid) {
+    check("grid seasons from the probed page", shippudenGrid.seasons.map((s) => s.number), [1, 2]);
+    check("grid episode numbers", shippudenGrid.episodes.map((e) => e.number), [1, 2]);
+    check("grid titles normalised", shippudenGrid.episodes[0].title, "Episode 1");
   }
 
   /* ---- Misses fail with the right stage ---- */
