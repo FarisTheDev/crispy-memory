@@ -292,6 +292,107 @@ const movieDirectNight = {
   },
 };
 
+const searchVerifyShow = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    searchQuery: "verify show",
+    results: [
+      { id: "verify-show", title: "Verify Show", url: "/series/verify-show", contentType: "series" },
+    ],
+    pagination: { hasNextPage: false },
+  },
+};
+
+const searchDeadList = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    searchQuery: "dead list",
+    results: [
+      { id: "dead-list", title: "Dead List", url: "/series/dead-list", contentType: "series" },
+    ],
+    pagination: { hasNextPage: false },
+  },
+};
+
+const episodeVerify1x1 = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    episodeUrl: `${SITE}/episode/verify-show-1x1/`,
+    episodeSlug: "verify-show-1x1",
+    title: "Verify Show 1x1",
+    languages: ["English"],
+    description: "Verification fixture.",
+    duration: "24",
+    seasons: [{ seasonNumber: 1, name: "Season 1" }],
+    episodes: [
+      {
+        seasonNumber: 1,
+        episodeNumber: "1x1",
+        title: "S 1 | E 1",
+        url: "/episode/verify-show-1x1/",
+        image: "https://image.tmdb.org/t/p/w500/v1.jpg",
+      },
+    ],
+    servers: [
+      {
+        name: "Alive",
+        isActive: true,
+        originalSrc: "https://rubystm.com/e/alive1.html",
+        src: "https://rubystm.com/e/alive1.html",
+      },
+      {
+        name: "DeadHost",
+        originalSrc: "https://dead.example/e/1",
+        src: "https://dead.example/e/1",
+      },
+      {
+        name: "Expired",
+        originalSrc: "https://expired.example/e/2",
+        src: "https://expired.example/e/2",
+      },
+      {
+        name: "Blocked",
+        originalSrc: "https://blocked.example/e/3",
+        src: "https://blocked.example/e/3",
+      },
+    ],
+  },
+};
+
+const episodeAllDead1x1 = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    episodeUrl: `${SITE}/episode/dead-list-1x1/`,
+    episodeSlug: "dead-list-1x1",
+    title: "Dead List 1x1",
+    languages: ["English"],
+    description: "Every server fails the probe.",
+    duration: "24",
+    seasons: [{ seasonNumber: 1, name: "Season 1" }],
+    episodes: [
+      {
+        seasonNumber: 1,
+        episodeNumber: "1x1",
+        title: "S 1 | E 1",
+        url: "/episode/dead-list-1x1/",
+        image: "https://image.tmdb.org/t/p/w500/d1.jpg",
+      },
+    ],
+    servers: [
+      {
+        name: "Gone",
+        isActive: true,
+        originalSrc: "https://dead.example/e/gone",
+        src: "https://dead.example/e/gone",
+      },
+    ],
+  },
+};
+
 const emptySearch = {
   success: true,
   data: {
@@ -471,6 +572,8 @@ function route(url: URL): Response {
     if (query === "oldstyle") return json(searchOldStyle);
     if (query === "naruto shippuden") return json(searchJunkShippuden);
     if (query === "boruto") return json(searchBoruto);
+    if (query === "verify show") return json(searchVerifyShow);
+    if (query === "dead list") return json(searchDeadList);
     if (query === "netfail") throw new Error("socket hang up");
     if (query === "transportfail") {
       return json({
@@ -500,6 +603,8 @@ function route(url: URL): Response {
   if (path === "/episode/naruto-1x1") return json(episodeNaruto1x1);
   if (path === "/episode/naruto-shippuden-1x1") return json(episodeShippuden1x1);
   if (path === "/episode/boruto-naruto-next-generations-1x1") return json(episodeBoruto1x1);
+  if (path === "/episode/verify-show-1x1") return json(episodeVerify1x1);
+  if (path === "/episode/dead-list-1x1") return json(episodeAllDead1x1);
   if (path === "/episode/oldstyle-1x1") return json(episodeOldStyle);
   if (path === "/episode/transportfail-1x1") throw new Error("socket hang up");
   if (path.startsWith("/episode/")) return json({ error: "episode not found" }, 404);
@@ -516,6 +621,36 @@ function route(url: URL): Response {
   return json({ error: `unstubbed ${path}` }, 404);
 }
 
+/* Backend verification probes third-party embed URLs directly. Default to
+   a reachable player page; individual hosts can be forced to fail like
+   the real ones do (DNS-gone, dead-video copy, datacenter blocks). */
+const API_ORIGIN = new URL(API).origin;
+const embedProbeResponses = new Map<string, Response | "dns">();
+
+function embedProbeStub(url: URL): Response {
+  const forced = embedProbeResponses.get(url.hostname);
+  if (forced === "dns") {
+    const err = new TypeError("fetch failed") as TypeError & { cause: { code: string } };
+    err.cause = { code: "ENOTFOUND" };
+    throw err;
+  }
+  if (forced) return forced.clone();
+  return new Response(
+    "<html><head><title>player</title></head><body><div id=\"player\"></div></body></html>",
+    { status: 200, headers: { "content-type": "text/html" } },
+  );
+}
+
+embedProbeResponses.set("dead.example", "dns");
+embedProbeResponses.set(
+  "expired.example",
+  new Response(
+    "<html><body><h1>Video unavailable</h1><p>This scene is no longer here. The video may have expired or been removed.</p></body></html>",
+    { status: 200, headers: { "content-type": "text/html" } },
+  ),
+);
+embedProbeResponses.set("blocked.example", new Response("Forbidden", { status: 403 }));
+
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const raw =
     typeof input === "string"
@@ -523,7 +658,9 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
       : input instanceof URL
         ? input.href
         : (input as Request).url;
-  return route(new URL(raw));
+  const url = new URL(raw);
+  if (url.origin !== API_ORIGIN) return embedProbeStub(url);
+  return route(url);
 }) as typeof fetch;
 
 async function main() {
@@ -697,6 +834,46 @@ async function main() {
     check("grid seasons from the probed page", shippudenGrid.seasons.map((s) => s.number), [1, 2]);
     check("grid episode numbers", shippudenGrid.episodes.map((e) => e.number), [1, 2]);
     check("grid titles normalised", shippudenGrid.episodes[0].title, "Episode 1");
+  }
+
+  /* ---- Verification: dead dropped, ambiguous kept unverified ---- */
+  const verifiedList = await resolveEpisodeStream({
+    title: "Verify Show",
+    season: 1,
+    episode: 1,
+    mediaType: "tv",
+  });
+  check("verification resolves", verifiedList.ok, true);
+  if (verifiedList.ok) {
+    check(
+      "dead host and dead-video page dropped",
+      verifiedList.streams.map((s) => s.server),
+      ["Alive", "Blocked"],
+    );
+    check("reachable server verified", verifiedList.streams[0].verified, true);
+    check("blocked server kept but unverified", verifiedList.streams[1].verified, false);
+    check("chosen is the verified server", verifiedList.chosen?.server, "Alive");
+    check(
+      "verified server keeps its resolver link",
+      verifiedList.streams[0].play_url,
+      apiEmbedUrl("https://rubystm.com/e/alive1.html"),
+    );
+  }
+
+  const allDead = await resolveEpisodeStream({
+    title: "Dead List",
+    season: 1,
+    episode: 1,
+    mediaType: "tv",
+  });
+  check("all-dead list still resolves", allDead.ok, true);
+  if (allDead.ok) {
+    check(
+      "nothing probes alive → keep the list, honestly unverified",
+      allDead.streams.map((s) => [s.server, s.verified]),
+      [["Gone", false]],
+    );
+    check("chosen still set", allDead.chosen?.server, "Gone");
   }
 
   /* ---- Misses fail with the right stage ---- */

@@ -8,6 +8,7 @@
 import {
   TOON_API_BASE,
   apiEmbedUrl,
+  embedLooksDead,
   episodeSlug,
   episodeStreamsFromServers,
   hostLabel,
@@ -233,6 +234,31 @@ check("flagged verified", streams[0]?.verified, true);
 check("hls flag false", streams[0]?.hls, false);
 check("raw embed kept as link", streams[0]?.link, "https://vidmoly.net/embed-huv268w6a1a7.html");
 check("empty iframe list maps to no streams", movieStreamsFromIframes([], "Multi"), []);
+
+/* ------------------------------------------------------------------ */
+/* embedLooksDead                                                      */
+/* ------------------------------------------------------------------ */
+
+check(
+  "invalid-link copy is detected",
+  embedLooksDead("<html><body><p>This video link is invalid. Please check the link.</p></body></html>"),
+  true,
+);
+check(
+  "removed-scene copy is detected",
+  embedLooksDead("<h1>Video unavailable</h1><p>This scene is no longer here.</p>"),
+  true,
+);
+check(
+  "markers inside scripts don't trip it",
+  embedLooksDead("<script>var msg = \"video unavailable\";</script><div id=\"player\"></div>"),
+  false,
+);
+check(
+  "healthy player page passes",
+  embedLooksDead("<html><head><title>player</title></head><body><div id=\"player\"></div></body></html>"),
+  false,
+);
 
 /* ------------------------------------------------------------------ */
 /* episodeStreamsFromServers                                           */

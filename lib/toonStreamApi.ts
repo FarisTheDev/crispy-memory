@@ -679,6 +679,157 @@ async function buildAutoStream(
 }
 
 /* ------------------------------------------------------------------ */
+/* Server verification                                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Death announcements on third-party embed pages. Matched against HTML
+ * with <script>/<style> removed so player bundles (which string-load
+ * phrases like "video unavailable") can't cause false positives.
+ */
+const DEAD_MARKERS = [
+  "link is invalid",
+  "no longer here",
+  "video unavailable",
+  "video playback error",
+  "video has been removed",
+  "expired or been removed",
+];
+
+/** True when an embed page's visible HTML announces a dead/removed video. */
+export function embedLooksDead(html: string): boolean {
+  const visible = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .toLowerCase();
+  return DEAD_MARKERS.some((marker) => visible.includes(marker));
+}
+
+type ProbeState = "ok" | "dead" | "unknown";
+
+const VERIFY_TTL_MS = 10 * 60_000;
+const PROBE_TIMEOUT_MS = 5_000;
+const PROBE_BODY_LIMIT = 256_000;
+const PROBE_CONCURRENCY = 8;
+const probeCache = new Map<string, { at: number; state: ProbeState }>();
+
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+/** Read at most `limit` bytes of a response body as text. */
+async function readBodyBounded(res: Response, limit: number): Promise<string | null> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      out += decoder.decode(value, { stream: true });
+      if (total >= limit) break;
+    }
+    out += decoder.decode();
+    reader.cancel().catch(() => {});
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Liveness of one third-party embed URL:
+ *  - "ok"     reachable, no death announcement in its visible HTML,
+ *  - "dead"   the host no longer exists (DNS), the page is gone
+ *             (404/410), or the page itself says the video is gone,
+ *  - "unknown" blocked/slow/odd status — a real browser might still
+ *             play it, so it is never treated as dead.
+ * Results are cached briefly so repeat loads don't re-probe.
+ */
+async function probeEmbed(url: string): Promise<ProbeState> {
+  const cached = probeCache.get(url);
+  if (cached && Date.now() - cached.at < VERIFY_TTL_MS) return cached.state;
+
+  let state: ProbeState = "unknown";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        "user-agent": BROWSER_UA,
+        accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+      },
+    });
+    if (res.status === 404 || res.status === 410) {
+      state = "dead";
+    } else if (res.ok) {
+      const html = await readBodyBounded(res, PROBE_BODY_LIMIT);
+      state = html === null ? "unknown" : embedLooksDead(html) ? "dead" : "ok";
+    } /* 403/429/5xx/other → unknown */
+  } catch (err) {
+    const code = (err as { cause?: { code?: string } })?.cause?.code;
+    /* The host no longer resolves → definitively dead. Timeouts, resets
+       and TLS quirks stay unknown — transient or browser-specific. */
+    state = code === "ENOTFOUND" ? "dead" : "unknown";
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (probeCache.size > 400) probeCache.clear();
+  probeCache.set(url, { at: Date.now(), state });
+  return state;
+}
+
+async function mapPool<T, R>(
+  items: readonly T[],
+  fn: (item: T) => Promise<R>,
+  limit: number,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      for (;;) {
+        const index = next++;
+        if (index >= items.length) return;
+        results[index] = await fn(items[index]);
+      }
+    }),
+  );
+  return results;
+}
+
+/**
+ * Probe every embed server and return the honest list: reachable servers
+ * first (the provider's active-first order is preserved inside each
+ * group), confirmed-dead ones dropped, ambiguous ones kept but flagged
+ * unverified for the Player's badge. If nothing probes alive, the
+ * original list is kept as unverified rather than nuking playback over a
+ * bad probe day — markers and datacenter blocks can misfire.
+ */
+export async function verifyStreams(
+  streams: readonly ToonStream[],
+): Promise<ToonStream[]> {
+  if (!streams.length) return [...streams];
+  const states = await mapPool(streams, (s) => probeEmbed(s.link), PROBE_CONCURRENCY);
+
+  const alive = streams
+    .filter((_, i) => states[i] === "ok")
+    .map((s) => ({ ...s, verified: true }));
+  if (!alive.length) {
+    return streams.map((s) => ({ ...s, verified: false }));
+  }
+  const uncertain = streams
+    .filter((_, i) => states[i] === "unknown")
+    .map((s) => ({ ...s, verified: false }));
+  return [...alive, ...uncertain];
+}
+
+/* ------------------------------------------------------------------ */
 /* Episode / movie resolution                                          */
 /* ------------------------------------------------------------------ */
 
@@ -965,6 +1116,9 @@ export async function resolveEpisodeStream(options: {
       resData.videoOptions?.iframes ?? [],
       resData.movieDetails?.language || "Multi",
     );
+    if (streams.length) {
+      streams = await verifyStreams(streams);
+    }
     if (!streams.length) {
       /* No iframe list scraped — fall back to the page's default player. */
       const pageUrl = absoluteUrl(resData.movieUrl, `/movies/${match.id}/`);
@@ -1009,9 +1163,12 @@ export async function resolveEpisodeStream(options: {
       ? data.languages.join(", ")
       : "Multi";
 
-  let streams: ToonStream[] = servers.length
-    ? episodeStreamsFromServers(servers, language)
-    : [];
+  let streams: ToonStream[] = [];
+  if (servers.length) {
+    /* Probe every server for real: dead hosts and dead-video pages are
+       dropped, honest flags drive the Player's badges and ordering. */
+    streams = await verifyStreams(episodeStreamsFromServers(servers, language));
+  }
   if (!streams.length) {
     /* No server list on this page (or every entry was blocked) — let the
        API's embed resolver pick the default player instead. */
