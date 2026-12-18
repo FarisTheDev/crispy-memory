@@ -22,11 +22,12 @@ export async function POST(req: Request) {
   const season = Number(body.season) || 1;
   const episode = Number(body.episode) || 1;
   const mediaType = body.mediaType === "movie" ? "movie" : "tv";
+  const year = Number(body.year) || undefined;
 
   if (!title) return NextResponse.json({ error: "title is required" }, { status: 400 });
 
   try {
-    const result = await resolveEpisodeStream({ title, season, episode, mediaType });
+    const result = await resolveEpisodeStream({ title, season, episode, mediaType, year });
 
     if (!result.ok) {
       return NextResponse.json({ ...result, source: TOON_API_BASE });

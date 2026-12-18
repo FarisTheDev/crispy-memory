@@ -574,6 +574,14 @@ function route(url: URL): Response {
     if (query === "boruto") return json(searchBoruto);
     if (query === "verify show") return json(searchVerifyShow);
     if (query === "dead list") return json(searchDeadList);
+    /* MegaPlay resolution tests reuse the verify-show episode page; the
+       result title must match the query or the matcher rejects it. */
+    if (query === "jikan show") {
+      return json({ ...searchVerifyShow, data: { ...searchVerifyShow.data, searchQuery: query, results: [{ id: "verify-show", title: "Jikan Show", url: "/series/verify-show", contentType: "series" }] } });
+    }
+    if (query === "dead mal show") {
+      return json({ ...searchVerifyShow, data: { ...searchVerifyShow.data, searchQuery: query, results: [{ id: "verify-show", title: "Dead Mal Show", url: "/series/verify-show", contentType: "series" }] } });
+    }
     if (query === "netfail") throw new Error("socket hang up");
     if (query === "transportfail") {
       return json({
@@ -628,7 +636,9 @@ const API_ORIGIN = new URL(API).origin;
 const embedProbeResponses = new Map<string, Response | "dns">();
 
 function embedProbeStub(url: URL): Response {
-  const forced = embedProbeResponses.get(url.hostname);
+  /* Exact-URL overrides first (megaplay.buzz shares one host across
+     every mapping — a single bad id must not poison the rest). */
+  const forced = embedProbeResponses.get(url.href) ?? embedProbeResponses.get(url.hostname);
   if (forced === "dns") {
     const err = new TypeError("fetch failed") as TypeError & { cause: { code: string } };
     err.cause = { code: "ENOTFOUND" };
@@ -650,8 +660,72 @@ embedProbeResponses.set(
   ),
 );
 embedProbeResponses.set("blocked.example", new Response("Forbidden", { status: 403 }));
+/* MegaPlay answers 404 for MAL ids its catalog doesn't map. */
+embedProbeResponses.set(
+  "https://megaplay.buzz/stream/mal/999/1/dub",
+  new Response("Error Code: 404", { status: 404 }),
+);
 
-globalThis.fetch = (async (input: RequestInfo | URL) => {
+/* ---- MegaPlay's id sources: AniList (POST, primary) + Jikan (GET) ---- */
+let lastAniListVars: Record<string, unknown> | null = null;
+
+function anilistHandler(url: URL, init?: RequestInit): Response {
+  try {
+    lastAniListVars =
+      (JSON.parse(String(init?.body ?? "{}")) as { variables?: Record<string, unknown> })
+        .variables ?? null;
+  } catch {
+    lastAniListVars = null;
+  }
+  const search = String(lastAniListVars?.search ?? "");
+  if (search === "Naruto Shippuden") {
+    return json({
+      data: {
+        Page: {
+          media: [
+            {
+              id: 30001,
+              idMal: 1735,
+              format: "TV",
+              startDate: { year: 2007 },
+              title: { romaji: "Naruto Shippuden", english: "Naruto Shippuden" },
+            },
+          ],
+        },
+      },
+    });
+  }
+  if (search === "Dead Mal Show") {
+    /* MAL mapping missing on MegaPlay (404) — the AniList id must win. */
+    return json({
+      data: {
+        Page: {
+          media: [
+            {
+              id: 4242,
+              idMal: 999,
+              format: "TV",
+              startDate: { year: 2020 },
+              title: { romaji: "Dead Mal Show", english: "Dead Mal Show" },
+            },
+          ],
+        },
+      },
+    });
+  }
+  if (search === "Jikan Show") throw new TypeError("fetch failed"); /* → Jikan fallback */
+  return json({ data: { Page: { media: [] } } });
+}
+
+function jikanHandler(url: URL): Response {
+  const q = (url.searchParams.get("q") ?? "").toLowerCase();
+  if (q === "jikan show") {
+    return json({ data: [{ mal_id: 555, title: "Jikan Show", type: "TV", year: 2021 }] });
+  }
+  return json({ data: [] });
+}
+
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const raw =
     typeof input === "string"
       ? input
@@ -659,6 +733,8 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
         ? input.href
         : (input as Request).url;
   const url = new URL(raw);
+  if (url.hostname === "graphql.anilist.co") return anilistHandler(url, init);
+  if (url.hostname === "api.jikan.moe") return jikanHandler(url);
   if (url.origin !== API_ORIGIN) return embedProbeStub(url);
   return route(url);
 }) as typeof fetch;
@@ -757,6 +833,7 @@ async function main() {
     season: 1,
     episode: 1,
     mediaType: "tv",
+    year: 2007,
   });
   check("junk-search title resolves", shippuden.ok, true);
   if (shippuden.ok) {
@@ -765,18 +842,76 @@ async function main() {
       shippuden.seriesSlug,
       "naruto-shippuden",
     );
+    /* MegaPlay leads: AniList resolved the id and the pair probes alive. */
     check(
-      "site server names become labels (dups numbered)",
-      shippuden.streams.map((s) => s.server),
+      "MegaPlay buttons lead the list",
+      shippuden.streams.slice(0, 2).map((s) => s.server),
+      ["MegaPlay Hindi", "MegaPlay Sub"],
+    );
+    check("MegaPlay dub is the chosen default", shippuden.chosen?.server, "MegaPlay Hindi");
+    const megaDub = shippuden.streams[0];
+    check(
+      "MegaPlay URL follows the documented pattern",
+      megaDub.play_url,
+      "https://megaplay.buzz/stream/mal/1735/1/dub",
+    );
+    check("MegaPlay loads raw (no /api/embed proxy)", megaDub.raw, true);
+    check("MegaPlay probed alive", megaDub.verified, true);
+    check(
+      "MegaPlay sub is a mirror button",
+      shippuden.streams[1].play_url,
+      "https://megaplay.buzz/stream/mal/1735/1/sub",
+    );
+    check(
+      "watch year reached AniList as seasonYear",
+      (lastAniListVars as { seasonYear?: unknown } | null)?.seasonYear,
+      2007,
+    );
+    check(
+      "toon servers still follow",
+      shippuden.streams.slice(2).map((s) => s.server),
       ["Ruby", "Ruby 2", "Watch/DL", "Moly"],
     );
     check("blocked Short dropped", shippuden.streams.some((s) => s.server === "Short"), false);
-    check("default server leads", shippuden.chosen?.server, "Ruby");
-    check("episode languages joined", shippuden.streams[0].language, "English, Hindi");
+    check("toon default follows MegaPlay", shippuden.streams[2].server, "Ruby");
+    check("episode languages joined", shippuden.streams[2].language, "English, Hindi");
     check(
       "play_url is the API resolver",
-      shippuden.streams[0].play_url,
+      shippuden.streams[2].play_url,
       apiEmbedUrl("https://rubystm.com/e/qpac1vj5y0hz.html"),
+    );
+  }
+
+  /* ---- MegaPlay: AniList unreachable → Jikan fallback still resolves ---- */
+  const jikanShow = await resolveEpisodeStream({
+    title: "Jikan Show",
+    season: 1,
+    episode: 1,
+    mediaType: "tv",
+  });
+  check("jikan-fallback title resolves", jikanShow.ok, true);
+  if (jikanShow.ok) {
+    check(
+      "MegaPlay id came from Jikan",
+      jikanShow.streams[0]?.play_url,
+      "https://megaplay.buzz/stream/mal/555/1/dub",
+    );
+    check("jikan-fallback MegaPlay leads", jikanShow.chosen?.server, "MegaPlay Hindi");
+  }
+
+  /* ---- MegaPlay: MAL mapping missing (404) → AniList id pair ---- */
+  const deadMal = await resolveEpisodeStream({
+    title: "Dead Mal Show",
+    season: 1,
+    episode: 1,
+    mediaType: "tv",
+  });
+  check("dead-mal title resolves", deadMal.ok, true);
+  if (deadMal.ok) {
+    check(
+      "AniList id used when MAL mapping 404s",
+      deadMal.streams[0]?.play_url,
+      "https://megaplay.buzz/stream/ani/4242/1/dub",
     );
   }
 
