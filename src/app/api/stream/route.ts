@@ -34,7 +34,8 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       ...result,
-      verified: result.streams.length,
+      /* How many servers actually passed the backend probe. */
+      verified: result.streams.filter((s) => s.verified).length,
       source: TOON_API_BASE,
     });
   } catch (err) {
