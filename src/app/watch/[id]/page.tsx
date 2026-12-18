@@ -161,6 +161,7 @@ export default async function WatchDetailPage({
             backdrop={anime?.backdrop}
             episodeTitle={epTitle}
             totalEpisodes={total}
+            year={Number(sp.y) || undefined}
           />
 
           <div className="mt-5">

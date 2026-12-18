@@ -29,6 +29,9 @@ type Stream = {
   direct?: boolean;
   /** Why the server was considered usable. */
   note?: string;
+  /** Embed-only hosts (megaplay.buzz) reject our server-side proxy —
+   *  the iframe must load their player URL directly. */
+  raw?: boolean;
 };
 
 type Resolved = {
@@ -102,6 +105,7 @@ export function Player({
   episodeTitle,
   totalEpisodes,
   backdrop,
+  year,
 }: {
   title: string;
   season: number;
@@ -112,6 +116,8 @@ export function Player({
   episodeTitle?: string | null;
   totalEpisodes?: number | null;
   backdrop?: string | null;
+  /** Air year — pins the right season entry for MegaPlay/MAL lookup. */
+  year?: number;
 }) {
   const videoRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -152,8 +158,11 @@ export function Player({
     target?.kind === "embed"
       ? (target as ReturnType<typeof embedTarget>)
       : null;
+  /* Embed-only hosts (megaplay.buzz) must be framed directly — their
+     player refuses our server-side /api/embed fetch context. */
+  const useRawIframe = directEmbed || Boolean(active?.raw);
   const iframeSrc = embedInfo
-    ? directEmbed
+    ? useRawIframe
       ? embedInfo.url
       : `/api/embed?u=${encodeURIComponent(embedInfo.url)}${
           embedInfo.fallback ? `&f=${encodeURIComponent(embedInfo.fallback)}` : ""
@@ -172,7 +181,7 @@ export function Player({
       const res = await fetch("/api/stream", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title, season, episode, mediaType }),
+        body: JSON.stringify({ title, season, episode, mediaType, year }),
         cache: "no-store",
       });
       const json = (await res.json()) as Resolved;
@@ -192,7 +201,7 @@ export function Player({
     } finally {
       setLoading(false);
     }
-  }, [title, season, episode, mediaType]);
+  }, [title, season, episode, mediaType, year]);
 
   useEffect(() => {
     load();

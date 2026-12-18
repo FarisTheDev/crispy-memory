@@ -12,11 +12,15 @@ import {
   episodeSlug,
   episodeStreamsFromServers,
   hostLabel,
+  idsFromAniList,
+  idsFromJikan,
   isBlockedServer,
   matchScore,
+  megaplayStreamUrl,
   movieStreamsFromIframes,
   normalizeTitle,
   parseEpisodeUrl,
+  pickAnimeHit,
   pickBestMatch,
   slugPrefixes,
   slugifyTitle,
@@ -312,6 +316,103 @@ check("duplicate site names numbered", episodeStreamsFromServers(
   "Multi",
 ).map((s) => s.server), ["Moly", "Moly 2"]);
 check("empty server list maps to no streams", episodeStreamsFromServers([], "Multi"), []);
+
+/* ------------------------------------------------------------------ */
+/* MegaPlay URL building + AniList/Jikan id parsing                    */
+/* ------------------------------------------------------------------ */
+
+check(
+  "mal dub URL follows the documented pattern",
+  megaplayStreamUrl("mal", 1735, 12, "dub"),
+  "https://megaplay.buzz/stream/mal/1735/12/dub",
+);
+check(
+  "sub variant",
+  megaplayStreamUrl("mal", "21", 1, "sub"),
+  "https://megaplay.buzz/stream/mal/21/1/sub",
+);
+check(
+  "ani fallback pattern",
+  megaplayStreamUrl("ani", 4242, 3, "dub"),
+  "https://megaplay.buzz/stream/ani/4242/3/dub",
+);
+
+check(
+  "AniList Page.media → id hits",
+  idsFromAniList({
+    data: {
+      Page: {
+        media: [
+          {
+            id: 30001,
+            idMal: 1735,
+            format: "TV",
+            startDate: { year: 2007 },
+            title: { romaji: "Naruto Shippuden", english: "Naruto Shippuden" },
+          },
+          {
+            id: 5002,
+            idMal: null,
+            format: "MOVIE",
+            startDate: { year: 2014 },
+            title: { romaji: "Gekijouban Naruto", english: "The Last: Naruto the Movie" },
+          },
+        ],
+      },
+    },
+  }),
+  [
+    { malId: 1735, aniId: 30001, title: "Naruto Shippuden", type: "series", year: 2007 },
+    { malId: undefined, aniId: 5002, title: "The Last: Naruto the Movie", type: "movie", year: 2014 },
+    { malId: undefined, aniId: 5002, title: "Gekijouban Naruto", type: "movie", year: 2014 },
+  ],
+);
+check("AniList empty page → no hits", idsFromAniList({ data: { Page: { media: [] } } }), []);
+check("AniList garbage → no hits", idsFromAniList(null), []);
+
+check(
+  "Jikan data[] → id hits (Movie typed, aired-year fallback)",
+  idsFromJikan({
+    data: [
+      { mal_id: 1735, title: "Naruto Shippuden", type: "TV", year: 2007 },
+      { mal_id: 13, title: "One Piece Movie", type: "Movie", year: null, aired: { prop: { from: { year: 2000 } } } },
+    ],
+  }),
+  [
+    { malId: 1735, aniId: undefined, title: "Naruto Shippuden", type: "series", year: 2007 },
+    { malId: 13, aniId: undefined, title: "One Piece Movie", type: "movie", year: 2000 },
+  ],
+);
+check("Jikan empty → no hits", idsFromJikan({ data: [] }), []);
+
+check(
+  "year pins the season entry (Shippuden 2007 over Shippuden 2017)",
+  pickAnimeHit(
+    [
+      { malId: 990, title: "Naruto Shippuden", type: "series", year: 2017 },
+      { malId: 1735, title: "Naruto Shippuden", type: "series", year: 2007 },
+    ],
+    "Naruto Shippuden",
+    "series",
+    2007,
+  )?.malId,
+  1735,
+);
+check(
+  "no year match falls back to the best title hit",
+  pickAnimeHit(
+    [{ malId: 990, title: "Naruto Shippuden", type: "series", year: 2017 }],
+    "Naruto Shippuden",
+    "series",
+    2007,
+  )?.malId,
+  990,
+);
+check(
+  "junk titles never resolve an id",
+  pickAnimeHit([{ malId: 5, title: "Ruby", type: "series", year: 2020 }], "Verify Show", "series"),
+  null,
+);
 
 /* ------------------------------------------------------------------ */
 

@@ -538,6 +538,9 @@ export interface ToonStream {
   direct: boolean;
   note?: string;
   hls: false;
+  /** Load `play_url` straight in the Player's iframe — embed-only hosts
+   *  (e.g. megaplay.buzz) reject our server-side /api/embed proxy. */
+  raw?: boolean;
 }
 
 /** Server labels that historically opened pop-ups or served dead players. */
@@ -809,24 +812,279 @@ async function mapPool<T, R>(
  * group), confirmed-dead ones dropped, ambiguous ones kept but flagged
  * unverified for the Player's badge. If nothing probes alive, the
  * original list is kept as unverified rather than nuking playback over a
- * bad probe day — markers and datacenter blocks can misfire.
+ * bad probe day — markers and datacenter blocks can misfire
+ * (`keepIfAllDead`, the default). Optional sources pass
+ * `keepIfAllDead: false`: a fully-dead optional list is simply dropped.
  */
 export async function verifyStreams(
   streams: readonly ToonStream[],
+  opts: { keepIfAllDead?: boolean } = {},
 ): Promise<ToonStream[]> {
+  const keepIfAllDead = opts.keepIfAllDead ?? true;
   if (!streams.length) return [...streams];
   const states = await mapPool(streams, (s) => probeEmbed(s.link), PROBE_CONCURRENCY);
 
   const alive = streams
     .filter((_, i) => states[i] === "ok")
     .map((s) => ({ ...s, verified: true }));
-  if (!alive.length) {
-    return streams.map((s) => ({ ...s, verified: false }));
-  }
   const uncertain = streams
     .filter((_, i) => states[i] === "unknown")
     .map((s) => ({ ...s, verified: false }));
+  if (!alive.length) {
+    return keepIfAllDead
+      ? streams.map((s) => ({ ...s, verified: false }))
+      : uncertain;
+  }
   return [...alive, ...uncertain];
+}
+
+/* ------------------------------------------------------------------ */
+/* MegaPlay (megaplay.buzz) — optional extra player                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * MegaPlay serves the full Anikoto/HiAnime library through embed-only
+ * player URLs. Their catalog has no search endpoint, so the id comes
+ * from AniList (POST, primary) or Jikan (GET, fallback); the embed then
+ * takes either the MAL or AniList id. Missing mappings answer 404, which
+ * the shared probe detects, so a bad id pair drops itself.
+ */
+
+const ANILIST_URL = "https://graphql.anilist.co";
+const ANILIST_QUERY = `query ($search: String, $type: MediaType, $seasonYear: Int, $page: Int, $perPage: Int) {
+  Page(page: $page, perPage: $perPage) {
+    media(search: $search, type: $type, seasonYear: $seasonYear) {
+      id
+      idMal
+      format
+      startDate { year }
+      title { romaji english }
+    }
+  }
+}`;
+
+/** The documented MegaPlay player patterns. */
+export function megaplayStreamUrl(
+  kind: "mal" | "ani",
+  id: number | string,
+  episode: number,
+  language: "sub" | "dub",
+): string {
+  return `https://megaplay.buzz/stream/${kind}/${id}/${episode}/${language}`;
+}
+
+export interface AnimeIdHit {
+  malId?: number;
+  aniId?: number;
+  title: string;
+  type: "series" | "movie";
+  year?: number;
+}
+
+/** AniList GraphQL `Page.media[]` → id hits (pure — unit-tested). */
+export function idsFromAniList(payload: unknown): AnimeIdHit[] {
+  const media = (
+    payload as {
+      data?: { Page?: { media?: unknown[] } };
+    } | null
+  )?.data?.Page?.media;
+  if (!Array.isArray(media)) return [];
+  const hits: AnimeIdHit[] = [];
+  for (const raw of media) {
+    const item = raw as {
+      id?: number;
+      idMal?: number | null;
+      format?: string | null;
+      startDate?: { year?: number | null } | null;
+      title?: { romaji?: string | null; english?: string | null } | null;
+    };
+    if (!item?.id) continue;
+    /* One hit per title variant — the watch title may match either the
+       english or the romaji name (TMDb uses both across libraries). */
+    const titles = [item.title?.english, item.title?.romaji].filter(
+      (t, i, arr): t is string => Boolean(t) && arr.indexOf(t) === i,
+    );
+    if (!titles.length) continue;
+    for (const title of titles) {
+      hits.push({
+        malId: item.idMal ?? undefined,
+        aniId: item.id,
+        title,
+        type: item.format === "MOVIE" ? "movie" : "series",
+        year: item.startDate?.year ?? undefined,
+      });
+    }
+  }
+  return hits;
+}
+
+/** Jikan `/anime` `data[]` → id hits (pure — unit-tested). */
+export function idsFromJikan(payload: unknown): AnimeIdHit[] {
+  const data = (payload as { data?: unknown[] } | null)?.data;
+  if (!Array.isArray(data)) return [];
+  const hits: AnimeIdHit[] = [];
+  for (const raw of data) {
+    const item = raw as {
+      mal_id?: number;
+      title?: string;
+      title_english?: string | null;
+      type?: string;
+      year?: number | null;
+      aired?: { prop?: { from?: { year?: number | null } } };
+    };
+    if (!item?.mal_id) continue;
+    const titles = [item.title_english, item.title].filter(
+      (t, i, arr): t is string => Boolean(t) && arr.indexOf(t) === i,
+    );
+    if (!titles.length) continue;
+    for (const title of titles) {
+      hits.push({
+        malId: item.mal_id,
+        title,
+        type: item.type === "Movie" ? "movie" : "series",
+        year: item.year ?? item.aired?.prop?.from?.year ?? undefined,
+      });
+    }
+  }
+  return hits;
+}
+
+/** Best id hit for a title: prefer the requested year's entry (season
+ *  entries on MAL are per-year), then the usual strict title scoring. */
+export function pickAnimeHit(
+  hits: readonly AnimeIdHit[],
+  title: string,
+  want: "series" | "movie",
+  year?: number,
+): AnimeIdHit | null {
+  const scoped = year ? hits.filter((h) => h.year === year) : [];
+  return pickBestMatch(scoped.length ? scoped : hits, title, want);
+}
+
+const animeIdCache = new Map<string, { at: number; hits: AnimeIdHit[] }>();
+
+/** Title → catalog ids. AniList first (best search + both id kinds),
+ *  Jikan as the fallback; both failures just mean "no MegaPlay today". */
+async function searchAnimeIds(
+  title: string,
+  want: "series" | "movie",
+  year?: number,
+): Promise<AnimeIdHit[]> {
+  const key = `${want}|${year ?? ""}|${title.toLowerCase()}`;
+  const cached = animeIdCache.get(key);
+  if (cached && Date.now() - cached.at < 10 * 60_000) return cached.hits;
+
+  let hits: AnimeIdHit[] = [];
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5_000);
+    try {
+      const res = await fetch(ANILIST_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({
+          query: ANILIST_QUERY,
+          variables: {
+            search: title,
+            type: "ANIME",
+            seasonYear: year ?? null,
+            page: 1,
+            perPage: 10,
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (res.ok) hits = idsFromAniList(await res.json().catch(() => null));
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    /* fall through to Jikan */
+  }
+
+  if (!hits.length) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5_000);
+      try {
+        const res = await fetch(
+          `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(title)}&limit=10`,
+          { signal: controller.signal },
+        );
+        if (res.ok) hits = idsFromJikan(await res.json().catch(() => null));
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      /* no catalog source — MegaPlay is optional */
+    }
+  }
+
+  if (animeIdCache.size > 200) animeIdCache.clear();
+  animeIdCache.set(key, { at: Date.now(), hits });
+  return hits;
+}
+
+/**
+ * MegaPlay server buttons for one episode, or [] when the title can't be
+ * resolved / nothing survives probing. Resolves the dub pair first (the
+ * Hindi multi-audio the site is built around), falls back from the MAL
+ * id to the AniList id when their MAL mapping is missing (404), and lets
+ * verifyStreams drop confirmed-dead pairs instead of keeping them.
+ * Never throws — MegaPlay is an enhancement on top of ToonStream.
+ */
+async function megaplayStreams(opts: {
+  title: string;
+  episode: number;
+  mediaType: string;
+  year?: number;
+}): Promise<ToonStream[]> {
+  try {
+    const title = opts.title.trim();
+    if (!title) return [];
+    const want = opts.mediaType === "movie" ? "movie" : "series";
+    const hits = await searchAnimeIds(title, want, opts.year);
+    if (!hits.length) return [];
+    const hit = pickAnimeHit(hits, title, want, opts.year);
+    if (!hit) return [];
+
+    const ep = opts.mediaType === "movie" ? 1 : Math.max(1, opts.episode || 1);
+    let kind: "mal" | "ani" | null = null;
+    if (hit.malId) {
+      const state = await probeEmbed(megaplayStreamUrl("mal", hit.malId, ep, "dub"));
+      if (state !== "dead") kind = "mal";
+    }
+    if (!kind && hit.aniId) {
+      const state = await probeEmbed(megaplayStreamUrl("ani", hit.aniId, ep, "dub"));
+      if (state !== "dead") kind = "ani";
+    }
+    if (!kind) return [];
+    const id = kind === "mal" ? hit.malId! : hit.aniId!;
+
+    const button = (language: "sub" | "dub"): ToonStream => {
+      const url = megaplayStreamUrl(kind!, id, ep, language);
+      return {
+        language: language === "dub" ? "Hindi" : "Sub",
+        server: language === "dub" ? "MegaPlay Hindi" : "MegaPlay Sub",
+        link: url,
+        play_url: url,
+        embedUrl: url,
+        playableUrl: null,
+        verified: true,
+        direct: false,
+        note: language === "dub" ? "default server" : "mirror",
+        hls: false,
+        raw: true,
+      };
+    };
+    /* keepIfAllDead:false — a fully-dead optional source disappears
+       instead of occupying the button row; unknowns stay flagged. */
+    return await verifyStreams([button("dub"), button("sub")], {
+      keepIfAllDead: false,
+    });
+  } catch {
+    return [];
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1040,10 +1298,22 @@ export async function resolveEpisodeStream(options: {
   season: number;
   episode: number;
   mediaType?: string;
+  /** Air year from the watch URL — pins the right season entry when
+   *  resolving the MegaPlay/MAL id. */
+  year?: number;
 }): Promise<ResolveStreamResult> {
   const mediaType = options.mediaType === "movie" ? "movie" : "tv";
   const want = mediaType === "movie" ? "movie" : "series";
   const title = options.title.trim();
+
+  /* Optional MegaPlay source resolves alongside the core pipeline so its
+     latency never stacks on ToonStream's. Never rejects. */
+  const megaPromise = megaplayStreams({
+    title,
+    episode: options.episode,
+    mediaType,
+    year: options.year,
+  }).catch(() => [] as ToonStream[]);
 
   const slugRes = await resolveSeriesSlug(title, want);
   if (!slugRes.ok) {
@@ -1132,6 +1402,8 @@ export async function resolveEpisodeStream(options: {
         path: resPath,
       };
     }
+    const mega = await megaPromise;
+    if (mega.length) streams = [...mega, ...streams];
     return {
       ok: true,
       stage: "ok",
@@ -1183,6 +1455,11 @@ export async function resolveEpisodeStream(options: {
       path: hit.path,
     };
   }
+
+  /* MegaPlay leads when it resolved — its hosted library is the most
+     reliable option; ToonStream's verified servers follow. */
+  const mega = await megaPromise;
+  if (mega.length) streams = [...mega, ...streams];
 
   return {
     ok: true,
