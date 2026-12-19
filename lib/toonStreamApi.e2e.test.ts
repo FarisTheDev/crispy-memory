@@ -564,8 +564,11 @@ const searchWalkShow = {
   data: {
     baseUrl: SITE,
     searchQuery: "walk show",
+    /* Series id ≠ title slug → two prefixes: "walk-series" (whose
+       episode pages don't exist and answer with a wrapped 404 under a
+       non-404 status) then "walk-show" (the real pages). */
     results: [
-      { id: "walk-show", title: "Walk Show", url: "/series/walk-show", contentType: "series" },
+      { id: "walk-series", title: "Walk Show", url: "/series/walk-series", contentType: "series" },
     ],
     pagination: { hasNextPage: false },
   },
@@ -675,6 +678,15 @@ function route(url: URL): Response {
   if (path === "/episode/naruto-shippuden-1x1") return json(episodeShippuden1x1);
   if (path === "/episode/walk-show-1x1") return json(episodeWalk1x1);
   if (path === "/episode/walk-show-2x4") return json(episodeWalk2x4);
+  /* Prefix "walk-series" has no episode pages — the upstream answers
+     with its wrapped site-404 under HTTP 422 (not 404). The ladder must
+     treat that as a miss and continue to "walk-show". */
+  if (path === "/episode/walk-series-1x1" || path === "/episode/walk-series-2x1") {
+    return json(
+      { error: `HTTP 404 — https://tooniboy.xyz/episode/${path.slice("/episode/".length)}/` },
+      422,
+    );
+  }
   if (path === "/episode/boruto-naruto-next-generations-1x1") return json(episodeBoruto1x1);
   if (path === "/episode/verify-show-1x1") return json(episodeVerify1x1);
   if (path === "/episode/dead-list-1x1") return json(episodeAllDead1x1);
@@ -997,17 +1009,20 @@ async function main() {
     );
   }
 
-  /* ---- Continuous season numbering: S2E1 lives at 2x4, not 2x1 ---- */
+  /* ---- Continuous season numbering: S2E1 lives at 2x4, not 2x1 ----
+     Prefix "walk-series" answers with HTTP 422 + a wrapped site-404 for
+     every candidate — that must count as a miss, not abort the ladder
+     (the production bug: one bad-prefix answer killed whole seasons). */
   const walk = await resolveEpisodeStream({
     title: "Walk Show",
     season: 2,
     episode: 1,
     mediaType: "tv",
   });
-  check("continuous-numbering season resolves", walk.ok, true);
+  check("wrapped-404 prefix doesn't kill the ladder", walk.ok, true);
   if (walk.ok) {
     check("S2E1 found at the continuous slug", walk.path, "/episode/walk-show-2x4");
-    check("slug prefix kept", walk.seriesSlug, "walk-show");
+    check("resolved via the second prefix", walk.seriesSlug, "walk-show");
     check(
       "MegaPlay uses the absolute episode (S1 has 3 → S2E1 is ep 4)",
       walk.streams[0]?.play_url,
