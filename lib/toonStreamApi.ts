@@ -1252,6 +1252,21 @@ async function firstAbsoluteEpisode(prefix: string, season: number): Promise<num
 }
 
 /**
+ * A definitive "this slug doesn't exist" answer from the API. The
+ * upstream wraps the site's own `HTTP 404 — …` reply inside other
+ * statuses (422, sometimes 200/500 carrying the wrapped text), and
+ * treating those as fatal aborted the whole ladder at the first prefix
+ * that has no episode pages — killing seasons > 1 (and their grids) even
+ * though the real page exists under the next prefix. Transport
+ * failures, rate limits and plain server errors are NOT misses — they
+ * still surface verbatim.
+ */
+export function isWrappedNotFound(res: { status: number; message: string }): boolean {
+  if (res.status === 400 || res.status === 404 || res.status === 422) return true;
+  return res.message.includes("HTTP 404");
+}
+
+/**
  * Find the provider's page for title×season×episode with a ladder that
  * survives the search endpoint's weak spots:
  *   1. search the title (existing matcher, with its variants),
@@ -1261,7 +1276,9 @@ async function firstAbsoluteEpisode(prefix: string, season: number): Promise<num
  *      (naruto-shippuden-hindi-dub series → naruto-shippuden-1x1 episode),
  *   3. when search answered with nothing usable, re-search single tokens
  *      (scored against the original title) and probe those prefixes too.
- * Transport failures surface verbatim instead of becoming a fake miss.
+ * Wrapped site-404 answers count as misses (isWrappedNotFound) so one
+ * prefix without episode pages can't abort the ladder; transport
+ * failures surface verbatim instead of becoming a fake miss.
  */
 async function findEpisodePage(
   title: string,
@@ -1324,7 +1341,9 @@ async function findEpisodePage(
           }
           continue;
         }
-        if (res.status === 404 || res.status === 400) continue;
+        /* Wrapped site-404s (any status) are misses — keep probing the
+           remaining prefixes instead of dying on the first one. */
+        if (isWrappedNotFound(res)) continue;
         return {
           ok: false,
           stage: "episode",
@@ -1420,7 +1439,7 @@ export async function resolveEpisodeStream(options: {
           match = { id: prefix, title };
           break;
         }
-        if (!(res.status === 404 || res.status === 400)) {
+        if (!isWrappedNotFound(res)) {
           return {
             ok: false,
             stage: "movies",
@@ -1451,7 +1470,7 @@ export async function resolveEpisodeStream(options: {
         `/movies/${encodeURIComponent(match.id)}`,
       );
       if (!fetched.ok) {
-        const miss = fetched.status === 404 || fetched.status === 400;
+        const miss = isWrappedNotFound(fetched);
         return {
           ok: false,
           stage: "movies",

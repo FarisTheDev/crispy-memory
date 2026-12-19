@@ -15,6 +15,7 @@ import {
   idsFromAniList,
   idsFromJikan,
   isBlockedServer,
+  isWrappedNotFound,
   matchScore,
   megaplayStreamUrl,
   movieStreamsFromIframes,
@@ -412,6 +413,30 @@ check(
   "junk titles never resolve an id",
   pickAnimeHit([{ malId: 5, title: "Ruby", type: "series", year: 2020 }], "Verify Show", "series"),
   null,
+);
+
+/* Wrapped site-404 answers are misses; outages are not. */
+check("plain 404 is a miss", isWrappedNotFound({ status: 404, message: "x" }), true);
+check("422 is a miss", isWrappedNotFound({ status: 422, message: "ToonStream API answered 422." }), true);
+check(
+  "wrapped 404 under any status is a miss",
+  isWrappedNotFound({ status: 500, message: "HTTP 404 — https://tooniboy.xyz/episode/a-1x1/" }),
+  true,
+);
+check(
+  "wrapped 404 under a 200 body is a miss",
+  isWrappedNotFound({ status: 200, message: "HTTP 404 — https://tooniboy.xyz/episode/a-1x1/" }),
+  true,
+);
+check(
+  "transport failure is not a miss",
+  isWrappedNotFound({ status: 0, message: "ToonStream API is unreachable at x (timeout)" }),
+  false,
+);
+check(
+  "plain server error is not a miss",
+  isWrappedNotFound({ status: 500, message: "ToonStream API answered 500." }),
+  false,
 );
 
 /* ------------------------------------------------------------------ */
