@@ -558,6 +558,68 @@ const movieLastNaruto = {
   },
 };
 
+/* ---- Continuous-numbering fixture: S1 = 1x1..1x3, S2 starts at 2x4 ---- */
+const searchWalkShow = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    searchQuery: "walk show",
+    results: [
+      { id: "walk-show", title: "Walk Show", url: "/series/walk-show", contentType: "series" },
+    ],
+    pagination: { hasNextPage: false },
+  },
+};
+
+const walkSeasons = [
+  { seasonNumber: 1, name: "Season 1" },
+  { seasonNumber: 2, name: "Season 2" },
+];
+
+const episodeWalk1x1 = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    episodeUrl: `${SITE}/episode/walk-show-1x1/`,
+    episodeSlug: "walk-show-1x1",
+    title: "Walk Show 1x1",
+    languages: ["Hindi"],
+    seasons: walkSeasons,
+    episodes: [1, 2, 3].map((n) => ({
+      seasonNumber: 1,
+      episodeNumber: `1x${n}`,
+      title: `S 1 | E ${n}`,
+      url: `/episode/walk-show-1x${n}/`,
+      image: null,
+    })),
+    servers: [
+      { name: "Ruby", isActive: true, originalSrc: "https://rubystm.com/e/walk1.html", src: "https://rubystm.com/e/walk1.html" },
+    ],
+  },
+};
+
+const episodeWalk2x4 = {
+  success: true,
+  data: {
+    baseUrl: SITE,
+    episodeUrl: `${SITE}/episode/walk-show-2x4/`,
+    episodeSlug: "walk-show-2x4",
+    title: "Walk Show 2x4",
+    languages: ["Hindi"],
+    seasons: walkSeasons,
+    episodes: [4, 5].map((n) => ({
+      seasonNumber: 2,
+      episodeNumber: `2x${n}`,
+      title: `S 2 | E ${n}`,
+      url: `/episode/walk-show-2x${n}/`,
+      image: null,
+    })),
+    servers: [
+      { name: "Ruby", isActive: true, originalSrc: "https://rubystm.com/e/walk2.html", src: "https://rubystm.com/e/walk2.html" },
+    ],
+  },
+};
+
 const realFetch = globalThis.fetch;
 const callCounts = new Map<string, number>();
 
@@ -574,6 +636,7 @@ function route(url: URL): Response {
     if (query === "boruto") return json(searchBoruto);
     if (query === "verify show") return json(searchVerifyShow);
     if (query === "dead list") return json(searchDeadList);
+    if (query === "walk show") return json(searchWalkShow);
     /* MegaPlay resolution tests reuse the verify-show episode page; the
        result title must match the query or the matcher rejects it. */
     if (query === "jikan show") {
@@ -610,6 +673,8 @@ function route(url: URL): Response {
 
   if (path === "/episode/naruto-1x1") return json(episodeNaruto1x1);
   if (path === "/episode/naruto-shippuden-1x1") return json(episodeShippuden1x1);
+  if (path === "/episode/walk-show-1x1") return json(episodeWalk1x1);
+  if (path === "/episode/walk-show-2x4") return json(episodeWalk2x4);
   if (path === "/episode/boruto-naruto-next-generations-1x1") return json(episodeBoruto1x1);
   if (path === "/episode/verify-show-1x1") return json(episodeVerify1x1);
   if (path === "/episode/dead-list-1x1") return json(episodeAllDead1x1);
@@ -689,6 +754,23 @@ function anilistHandler(url: URL, init?: RequestInit): Response {
               format: "TV",
               startDate: { year: 2007 },
               title: { romaji: "Naruto Shippuden", english: "Naruto Shippuden" },
+            },
+          ],
+        },
+      },
+    });
+  }
+  if (search === "Walk Show") {
+    return json({
+      data: {
+        Page: {
+          media: [
+            {
+              id: 9001,
+              idMal: 888,
+              format: "TV",
+              startDate: { year: 2020 },
+              title: { romaji: "Walk Show", english: "Walk Show" },
             },
           ],
         },
@@ -913,6 +995,58 @@ async function main() {
       deadMal.streams[0]?.play_url,
       "https://megaplay.buzz/stream/ani/4242/1/dub",
     );
+  }
+
+  /* ---- Continuous season numbering: S2E1 lives at 2x4, not 2x1 ---- */
+  const walk = await resolveEpisodeStream({
+    title: "Walk Show",
+    season: 2,
+    episode: 1,
+    mediaType: "tv",
+  });
+  check("continuous-numbering season resolves", walk.ok, true);
+  if (walk.ok) {
+    check("S2E1 found at the continuous slug", walk.path, "/episode/walk-show-2x4");
+    check("slug prefix kept", walk.seriesSlug, "walk-show");
+    check(
+      "MegaPlay uses the absolute episode (S1 has 3 → S2E1 is ep 4)",
+      walk.streams[0]?.play_url,
+      "https://megaplay.buzz/stream/mal/888/4/dub",
+    );
+    check("MegaPlay leads", walk.chosen?.server, "MegaPlay Hindi");
+    check(
+      "toon servers follow the walked slug",
+      walk.streams[2]?.play_url,
+      apiEmbedUrl("https://rubystm.com/e/walk2.html"),
+    );
+  }
+
+  /* The season-2 grid resolves too, renumbered per-season (1, 2 — every
+     grid source agrees; the site slug stays absolute underneath). */
+  const walkGrid = await getToonSeasonGrid("Walk Show", 2);
+  check("season-2 grid resolves", Boolean(walkGrid), true);
+  if (walkGrid) {
+    check("grid renumbers per season", walkGrid.episodes.map((e) => e.number), [1, 2]);
+    check("grid seasons from the page tabs", walkGrid.seasons.map((s) => s.number), [1, 2]);
+    check(
+      "current season counted",
+      walkGrid.seasons.find((s) => s.number === 2)?.episodeCount,
+      2,
+    );
+    check("grid index titles normalised", walkGrid.episodes[0].title, "Episode 1");
+  }
+
+  /* Out-of-range episode: continuous candidate and raw form both 404 →
+     the honest miss message, not a wrong season's page. */
+  const walkMiss = await resolveEpisodeStream({
+    title: "Walk Show",
+    season: 2,
+    episode: 9,
+    mediaType: "tv",
+  });
+  check("out-of-range episode misses honestly", walkMiss.ok, false);
+  if (!walkMiss.ok) {
+    check("miss names the requested episode", walkMiss.message, "Episode 2×9 isn’t on ToonStream yet.");
   }
 
   /* ---- Neither full query nor title slug works → single-token re-search ---- */

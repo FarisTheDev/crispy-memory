@@ -1026,29 +1026,44 @@ async function searchAnimeIds(
 }
 
 /**
- * MegaPlay server buttons for one episode, or [] when the title can't be
- * resolved / nothing survives probing. Resolves the dub pair first (the
- * Hindi multi-audio the site is built around), falls back from the MAL
- * id to the AniList id when their MAL mapping is missing (404), and lets
- * verifyStreams drop confirmed-dead pairs instead of keeping them.
- * Never throws — MegaPlay is an enhancement on top of ToonStream.
+ * Step 1 of MegaPlay: resolve the catalog hit for a title. Runs in
+ * parallel with the ToonStream pipeline (never adds latency) and never
+ * throws — MegaPlay is an enhancement on top of ToonStream.
  */
-async function megaplayStreams(opts: {
+async function prepareMega(opts: {
   title: string;
-  episode: number;
   mediaType: string;
   year?: number;
-}): Promise<ToonStream[]> {
+}): Promise<AnimeIdHit | null> {
   try {
     const title = opts.title.trim();
-    if (!title) return [];
+    if (!title) return null;
     const want = opts.mediaType === "movie" ? "movie" : "series";
     const hits = await searchAnimeIds(title, want, opts.year);
-    if (!hits.length) return [];
-    const hit = pickAnimeHit(hits, title, want, opts.year);
-    if (!hit) return [];
+    if (!hits.length) return null;
+    return pickAnimeHit(hits, title, want, opts.year);
+  } catch {
+    return null;
+  }
+}
 
-    const ep = opts.mediaType === "movie" ? 1 : Math.max(1, opts.episode || 1);
+/**
+ * Step 2 of MegaPlay: the dub+sub button pair for one episode.
+ * `absoluteEpisode` is the show-wide number the site and MAL share
+ * (Shippūden S2E1 = 33) — the relative season position would make the
+ * player replay episode 1 of the wrong season. Resolves the dub pair
+ * first (the Hindi multi-audio the site is built around), falls back
+ * from the MAL id to the AniList id when their MAL mapping is missing
+ * (404), and lets verifyStreams drop confirmed-dead pairs instead of
+ * keeping them. Never throws.
+ */
+async function megaPair(
+  hit: AnimeIdHit,
+  absoluteEpisode: number,
+  mediaType: string,
+): Promise<ToonStream[]> {
+  try {
+    const ep = mediaType === "movie" ? 1 : Math.max(1, absoluteEpisode || 1);
     let kind: "mal" | "ani" | null = null;
     if (hit.malId) {
       const state = await probeEmbed(megaplayStreamUrl("mal", hit.malId, ep, "dub"));
@@ -1179,6 +1194,8 @@ type EpisodePageHit = {
   /** Slug prefix the episode page actually lives under. */
   prefix: string;
   slug: string;
+  /** Show-wide episode number the site's slug carries (Shippūden S2E1 → 33). */
+  absoluteEpisode: number;
   match: { id: string; title: string } | null;
   path: string;
 };
@@ -1190,6 +1207,49 @@ type EpisodePageMiss = {
   path?: string;
   probed?: { url: string; status: number }[];
 };
+
+/* ------------------------------------------------------------------ */
+/* Continuous season numbering (S2E1 → 2x33, not 2x1)                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The site numbers episodes continuously across seasons — Shippūden's S1
+ * is 1..32, so S2E1 lives at `2x33` (the same boundaries TMDb/Wikipedia
+ * use) while `2x1` 404s. Resolving season s therefore needs season s-1's
+ * last absolute number, found by walking seasons 1..s-1 one episode page
+ * at a time — every page lists its own season. Cached per slug prefix.
+ */
+const seasonWalkCache = new Map<string, { at: number; lastAbs: Map<number, number> }>();
+
+async function firstAbsoluteEpisode(prefix: string, season: number): Promise<number | null> {
+  if (season <= 1) return 1;
+  let entry = seasonWalkCache.get(prefix);
+  if (!entry || Date.now() - entry.at > 30 * 60_000) {
+    if (seasonWalkCache.size > 100) seasonWalkCache.clear();
+    entry = { at: Date.now(), lastAbs: new Map<number, number>() };
+    seasonWalkCache.set(prefix, entry);
+  }
+  const lastAbs = entry.lastAbs;
+  for (let k = 1; k < season; k++) {
+    if (lastAbs.has(k)) continue;
+    if (k > 1 && !lastAbs.has(k - 1)) return null;
+    const firstOfK = k === 1 ? 1 : (lastAbs.get(k - 1) as number) + 1;
+    const res = await toonFetch<EpisodePagePayload>(
+      `/episode/${encodeURIComponent(episodeSlug(prefix, k, firstOfK))}`,
+      {},
+      { attempts: 2, timeoutMs: 8_000 },
+    );
+    if (!res.ok || !episodeHasContent(res.data)) return null;
+    const numbers = (Array.isArray(res.data.episodes) ? res.data.episodes : [])
+      .map((row) => parseEpisodeRef(row))
+      .filter((p): p is { season: number; episode: number } => Boolean(p && p.season === k))
+      .map((p) => p.episode);
+    if (!numbers.length) return null;
+    lastAbs.set(k, Math.max(...numbers));
+  }
+  const last = lastAbs.get(season - 1);
+  return last === undefined ? null : last + 1;
+}
 
 /**
  * Find the provider's page for title×season×episode with a ladder that
@@ -1221,35 +1281,58 @@ async function findEpisodePage(
   ): Promise<EpisodePageHit | EpisodePageMiss | null> => {
     const tried = new Set<string>();
     for (const prefix of prefixes) {
-      const slug = episodeSlug(prefix, season, episode);
-      if (tried.has(slug)) continue;
-      tried.add(slug);
-      const res = await toonFetch<EpisodePagePayload>(
-        `/episode/${encodeURIComponent(slug)}`,
-      );
-      lastPath = res.path;
-      if (res.ok) {
-        /* An empty shell is as good as a miss — keep probing. */
-        if (episodeHasContent(res.data)) {
-          return {
-            ok: true,
-            data: res.data,
-            prefix,
-            slug,
-            match,
-            path: res.path,
-          };
+      /* Continuous numbering first (S2E1 → 2x33 — the site's real
+         permalink), then the raw {s}x{e} form for per-season-numbered
+         shows and callers already holding an absolute number. */
+      const candidates: { slug: string; absoluteEpisode: number }[] = [];
+      if (season > 1) {
+        const first = await firstAbsoluteEpisode(prefix, season);
+        if (first !== null) {
+          const absoluteEpisode = first + episode - 1;
+          if (absoluteEpisode !== episode) {
+            candidates.push({
+              slug: episodeSlug(prefix, season, absoluteEpisode),
+              absoluteEpisode,
+            });
+          }
         }
-        continue;
       }
-      if (res.status === 404 || res.status === 400) continue;
-      return {
-        ok: false,
-        stage: "episode",
-        message: res.message,
-        path: res.path,
-        probed: probe(res.path, res.status),
-      };
+      candidates.push({
+        slug: episodeSlug(prefix, season, episode),
+        absoluteEpisode: episode,
+      });
+
+      for (const candidate of candidates) {
+        if (tried.has(candidate.slug)) continue;
+        tried.add(candidate.slug);
+        const res = await toonFetch<EpisodePagePayload>(
+          `/episode/${encodeURIComponent(candidate.slug)}`,
+        );
+        lastPath = res.path;
+        if (res.ok) {
+          /* An empty shell is as good as a miss — keep probing. */
+          if (episodeHasContent(res.data)) {
+            return {
+              ok: true,
+              data: res.data,
+              prefix,
+              slug: candidate.slug,
+              absoluteEpisode: candidate.absoluteEpisode,
+              match,
+              path: res.path,
+            };
+          }
+          continue;
+        }
+        if (res.status === 404 || res.status === 400) continue;
+        return {
+          ok: false,
+          stage: "episode",
+          message: res.message,
+          path: res.path,
+          probed: probe(res.path, res.status),
+        };
+      }
     }
     return null;
   };
@@ -1306,14 +1389,11 @@ export async function resolveEpisodeStream(options: {
   const want = mediaType === "movie" ? "movie" : "series";
   const title = options.title.trim();
 
-  /* Optional MegaPlay source resolves alongside the core pipeline so its
-     latency never stacks on ToonStream's. Never rejects. */
-  const megaPromise = megaplayStreams({
-    title,
-    episode: options.episode,
-    mediaType,
-    year: options.year,
-  }).catch(() => [] as ToonStream[]);
+  /* Optional MegaPlay id lookup resolves alongside the core pipeline so
+     its latency never stacks on ToonStream's. Never rejects. */
+  const megaPrep = prepareMega({ title, mediaType, year: options.year }).catch(
+    () => null as AnimeIdHit | null,
+  );
 
   const slugRes = await resolveSeriesSlug(title, want);
   if (!slugRes.ok) {
@@ -1322,6 +1402,10 @@ export async function resolveEpisodeStream(options: {
   }
 
   if (mediaType === "movie") {
+    /* MegaPlay's movie pair (episode 1) resolves alongside the fetches. */
+    const megaP = megaPrep
+      .then((hit2) => (hit2 ? megaPair(hit2, 1, "movie") : []))
+      .catch(() => [] as ToonStream[]);
     let match = slugRes.match;
     let preload: { path: string; data: MoviePagePayload } | null = null;
     if (!match) {
@@ -1402,7 +1486,7 @@ export async function resolveEpisodeStream(options: {
         path: resPath,
       };
     }
-    const mega = await megaPromise;
+    const mega = await megaP;
     if (mega.length) streams = [...mega, ...streams];
     return {
       ok: true,
@@ -1428,6 +1512,12 @@ export async function resolveEpisodeStream(options: {
   }
   const data = hit.data;
   const slug = hit.slug;
+  /* MegaPlay plays the show-wide number the site's slug carries (S2E1 →
+     33) — the relative position would replay episode 1 of the wrong
+     season. Resolves alongside the server probing below. */
+  const megaP = megaPrep
+    .then((prep) => (prep ? megaPair(prep, hit.absoluteEpisode, "tv") : []))
+    .catch(() => [] as ToonStream[]);
   const servers = Array.isArray(data.servers) ? data.servers : [];
 
   const language =
@@ -1458,7 +1548,7 @@ export async function resolveEpisodeStream(options: {
 
   /* MegaPlay leads when it resolved — its hosted library is the most
      reliable option; ToonStream's verified servers follow. */
-  const mega = await megaPromise;
+  const mega = await megaP;
   if (mega.length) streams = [...mega, ...streams];
 
   return {
@@ -1524,22 +1614,29 @@ export async function getToonSeasonGrid(
 
   const rawEpisodes = Array.isArray(data.episodes) ? data.episodes : [];
   const seen = new Set<number>();
-  const episodes: ToonGridEpisode[] = [];
+  const collected: { season: number; abs: number; title: string; still: string | null }[] = [];
   for (const raw of rawEpisodes) {
     const parsed = raw ? parseEpisodeRef(raw) : null;
     if (!parsed || seen.has(parsed.episode)) continue;
     seen.add(parsed.episode);
     const rawTitle = typeof raw.title === "string" ? raw.title.trim() : "";
-    episodes.push({
-      number: parsed.episode,
-      title:
-        rawTitle && !looksLikeIndexTitle(rawTitle)
-          ? rawTitle
-          : `Episode ${parsed.episode}`,
+    collected.push({
+      season: parsed.season,
+      abs: parsed.episode,
+      title: rawTitle,
       still: raw.image ? String(raw.image) : null,
     });
   }
-  episodes.sort((a, b) => a.number - b.number);
+  /* The page lists its own season; keep those rows and renumber to the
+     per-season position every other grid source uses (TMDb, synth) —
+     S2's first row is "Episode 1" even though its site slug is 2x33. */
+  const own = collected.filter((e) => e.season === season);
+  const rows = (own.length ? own : collected).sort((a, b) => a.abs - b.abs);
+  const episodes: ToonGridEpisode[] = rows.map((e, i) => ({
+    number: i + 1,
+    title: e.title && !looksLikeIndexTitle(e.title) ? e.title : `Episode ${i + 1}`,
+    still: e.still,
+  }));
   if (!episodes.length) return null;
 
   /* The episode page's own season tabs first (what playback can actually
