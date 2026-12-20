@@ -1,10 +1,14 @@
 {
-  "name": "nextjs-postgresql-template",
+  "name": "toonsworld",
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "prisma generate && next build",
     "start": "next start",
+    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+    "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload",
+    "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test:media": "tsx lib/mediaExtract.test.ts",
@@ -14,6 +18,8 @@
     "test:embed": "tsx lib/embedHtml.test.ts"
   },
   "dependencies": {
+    "@opennextjs/cloudflare": "^1.20.20",
+    "@prisma/adapter-pg": "^6.19.3",
     "@prisma/client": "^6.19.3",
     "artplayer": "^5.4.0",
     "bcryptjs": "^3.0.3",
@@ -40,6 +46,7 @@
     "postcss": "8.5.23",
     "tailwindcss": "4.1.17",
     "tsx": "^4.23.16",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "wrangler": "^4.176.0"
   }
 }
