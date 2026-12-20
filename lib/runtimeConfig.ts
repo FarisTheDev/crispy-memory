@@ -42,7 +42,7 @@ function parseEnvFile(contents: string): Bag {
 
 function readFileSafe(file: string): Bag {
   try {
-    const full = path.join(process.cwd(), file);
+    const full = path.join(/*turbopackIgnore: true*/ process.cwd(), file);
     if (!fs.existsSync(full)) return {};
     return parseEnvFile(fs.readFileSync(full, "utf8"));
   } catch {
